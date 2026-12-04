@@ -17,6 +17,8 @@ from typing import Callable
 
 from dotenv import load_dotenv
 
+from .providers import get_api_key, get_provider
+
 # --- Load .env ---
 # Settings save to APP_ENV_PATH; older versions wrote next to the package
 # (package/.env). Migrate that file once so first-run credentials survive
@@ -394,11 +396,31 @@ async def fetch_last_messages(client, chat_info: ChatInfo, count=100) -> list:
 # --- Translation ---
 
 
-def _translate_batch(texts: list[str], api_key: str, model: str) -> list[str]:
-    """Translate a batch of texts via OpenAI."""
+def _openai_client(
+    api_key: str,
+    base_url: str | None = None,
+    headers: dict[str, str] | None = None,
+):
+    """Build an OpenAI client for any OpenAI-compatible provider."""
     from openai import OpenAI
 
-    client = OpenAI(api_key=api_key)
+    kwargs = {"api_key": api_key}
+    if base_url:
+        kwargs["base_url"] = base_url
+    if headers:
+        kwargs["default_headers"] = headers
+    return OpenAI(**kwargs)
+
+
+def _translate_batch(
+    texts: list[str],
+    api_key: str,
+    model: str,
+    base_url: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> list[str]:
+    """Translate a batch of texts via an OpenAI-compatible provider."""
+    client = _openai_client(api_key, base_url, headers)
 
     from .i18n import get_language, language_name
     lang = get_language()
@@ -477,6 +499,8 @@ def translate_messages(
     api_key: str,
     model: str = MODEL,
     progress_callback: Callable[[int, int], None] | None = None,
+    base_url: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> list[MessageInfo]:
     """Translate messages in batches of 10. Returns list of MessageInfo. Test needed for bigger or smaller batchs"""
     BATCH_SIZE = 10
@@ -488,7 +512,9 @@ def translate_messages(
         batch_texts = texts[start: start + BATCH_SIZE]
         batch_msgs = messages[start: start + BATCH_SIZE]
 
-        batch_translations = _translate_batch(batch_texts, api_key, model)
+        batch_translations = _translate_batch(
+            batch_texts, api_key, model, base_url=base_url, headers=headers
+        )
 
         for i, msg in enumerate(batch_msgs):
             trans = batch_translations[i] if i < len(batch_translations) else "(translation error)"
@@ -636,14 +662,18 @@ def _summary_prompt(
 
 
 def _summarize_chunk(
-    lines: list[str], api_key: str, model: str, phase: str = "map", msg_count: int = 0
+    lines: list[str],
+    api_key: str,
+    model: str,
+    phase: str = "map",
+    msg_count: int = 0,
+    base_url: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> str:
-    """Send one chunk (or the merge of chunk digests) to OpenAI."""
-    from openai import OpenAI
-
+    """Send one chunk (or the merge of chunk digests) to the active provider."""
     from .i18n import get_language, language_name
 
-    client = OpenAI(api_key=api_key)
+    client = _openai_client(api_key, base_url, headers)
     lang = get_language()
 
     system, user = _summary_prompt(lang, language_name(lang), lines, phase, msg_count)
@@ -665,6 +695,8 @@ def summarize_chat_sync(
     max_msgs: int = MAX_PER_CHAT,
     only_unread: bool = True,
     progress_callback: Callable[[int, int], None] | None = None,
+    base_url: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> tuple[str, int]:
     """Sync wrapper: summarize messages for a chat via OpenAI.
 
@@ -691,19 +723,28 @@ def summarize_chat_sync(
                 chunk_chars += len(line) + 1
                 done += 1
                 if chunk_chars >= SUMMARY_BATCH_CHARS:
-                    digests.append(_summarize_chunk(chunk, api_key, model, phase="map", msg_count=total))
+                    digests.append(_summarize_chunk(
+                        chunk, api_key, model, phase="map", msg_count=total,
+                        base_url=base_url, headers=headers,
+                    ))
                     chunk, chunk_chars = [], 0
                     if progress_callback:
                         progress_callback(done, total)
             if chunk:
-                digests.append(_summarize_chunk(chunk, api_key, model, phase="map", msg_count=total))
+                digests.append(_summarize_chunk(
+                    chunk, api_key, model, phase="map", msg_count=total,
+                    base_url=base_url, headers=headers,
+                ))
             if progress_callback:
                 progress_callback(total, total)
 
             if len(digests) == 1:
                 return digests[0], total
 
-            merged = _summarize_chunk(digests, api_key, model, phase="reduce", msg_count=total)
+            merged = _summarize_chunk(
+                digests, api_key, model, phase="reduce", msg_count=total,
+                base_url=base_url, headers=headers,
+            )
             return merged, total
         finally:
             await client.disconnect()
@@ -745,6 +786,8 @@ def translate_chat_sync(
     max_msgs: int = MAX_PER_CHAT,
     only_unread: bool = True,
     progress_callback: Callable[[int, int], None] | None = None,
+    base_url: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> tuple[list[MessageInfo], float]:
     """Sync wrapper: translate messages for a chat.
 
@@ -761,7 +804,10 @@ def translate_chat_sync(
                 msgs = await fetch_last_messages(client, chat, max_msgs)
             if not msgs:
                 return [], 0.0
-            results = translate_messages(msgs, api_key, model, progress_callback)
+            results = translate_messages(
+                msgs, api_key, model, progress_callback,
+                base_url=base_url, headers=headers,
+            )
             total_chars = sum(len(m.text or "") for m in msgs)
             est_cost = (total_chars / 4 / 1000) * 0.00015
             return results, est_cost
@@ -850,8 +896,9 @@ def check_env() -> tuple[bool, str]:
     missing = []
     if not os.environ.get("TG_API_ID") or not os.environ.get("TG_API_HASH"):
         missing.append("TG_API_ID / TG_API_HASH (https://my.telegram.org)")
-    if not os.environ.get("OPENAI_API_KEY"):
-        missing.append("OPENAI_API_KEY (https://platform.openai.com)")
+    provider = get_provider()
+    if not get_api_key(provider):
+        missing.append(f"{provider.api_key_env} ({provider.name})")
 
     if missing:
         return False, "Missing:\n" + "\n".join(f"  * {m}" for m in missing)
