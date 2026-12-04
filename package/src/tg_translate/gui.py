@@ -319,8 +319,38 @@ def _close_context_menu(event=None):
             pass
 
 
+def _inner_text(widget):
+    """Return the real tk.Text behind a CTkTextbox, or the widget itself."""
+    return getattr(widget, "_textbox", widget)
+
+
+def _copy_selection(widget) -> None:
+    """Copy the selected text to the clipboard."""
+    tw = _inner_text(widget)
+    try:
+        content = tw.get("sel.first", "sel.last")
+    except Exception:
+        return
+    tw.clipboard_clear()
+    tw.clipboard_append(content)
+
+
+def _copy_all_text(widget) -> None:
+    """Copy the whole widget content to the clipboard."""
+    tw = _inner_text(widget)
+    tw.clipboard_clear()
+    tw.clipboard_append(tw.get("1.0", "end-1c"))
+
+
+def _select_all_text(widget) -> None:
+    """Select the whole widget content."""
+    tw = _inner_text(widget)
+    tw.tag_add("sel", "1.0", "end-1c")
+    tw.focus_set()
+
+
 def _add_context_menu(widget) -> None:
-    """Add right-click context menu to a Text widget."""
+    """Add right-click context menu to a Text or CTkTextbox widget."""
     global _menu_close_bound
     if not _menu_close_bound:
         _menu_close_bound = True
@@ -331,16 +361,14 @@ def _add_context_menu(widget) -> None:
     menu = TkMenu(widget, tearoff=False)
 
     def _copy():
-        widget.event_generate("<<Copy>>")
+        _copy_selection(widget)
 
     def _select_all():
-        widget.tag_add("sel", "1.0", "end")
+        _select_all_text(widget)
         return "break"
 
     def _copy_all():
-        content = widget.get("1.0", "end-1c")
-        widget.clipboard_clear()
-        widget.clipboard_append(content)
+        _copy_all_text(widget)
 
     menu.add_command(label=_("menu.copy"), command=_copy, accelerator="Ctrl+C")
     menu.add_command(label=_("menu.select_all"), command=_select_all, accelerator="Ctrl+A")
@@ -349,10 +377,10 @@ def _add_context_menu(widget) -> None:
     def _show_menu(event):
         global _open_menu
         try:
-            widget.selection_get()
-            menu.entryconfig(0, state="normal")
+            has_selection = bool(_inner_text(widget).tag_ranges("sel"))
         except Exception:
-            menu.entryconfig(0, state="disabled")
+            has_selection = False
+        menu.entryconfig(0, state="normal" if has_selection else "disabled")
         _open_menu = menu
         menu.post(event.x_root, event.y_root)
 
