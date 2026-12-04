@@ -1458,20 +1458,26 @@ class App(ctk.CTk):
 
         player.play()
 
+        def _cleanup():
+            try:
+                player.stop()
+                player.release()
+            finally:
+                try:
+                    self._vlc_players.remove(player)
+                except ValueError:
+                    pass
+                top.destroy()
+
         # ── Control bar ──
         ctrl = ctk.CTkFrame(top, fg_color="transparent")
         ctrl.pack(fill="x", padx=10, pady=5)
         ctk.CTkButton(ctrl, text="⏸", width=40,
                       command=lambda: player.pause() if player.is_playing() else player.play()
                       ).pack(side="left", padx=2)
-        ctk.CTkButton(ctrl, text="⏹", width=40,
-                      command=lambda: (player.stop(), top.destroy())
-                      ).pack(side="left", padx=2)
-        ctk.CTkButton(ctrl, text=_("video.close"), command=top.destroy).pack(side="right", padx=5)
+        ctk.CTkButton(ctrl, text="⏹", width=40, command=_cleanup).pack(side="left", padx=2)
+        ctk.CTkButton(ctrl, text=_("video.close"), command=_cleanup).pack(side="right", padx=5)
 
-        def _cleanup():
-            player.stop()
-            top.destroy()
         top.protocol("WM_DELETE_WINDOW", _cleanup)
         self._vlc_players.append(player)
 
