@@ -1584,6 +1584,26 @@ class App(ctk.CTk):
 # ── Settings Dialog ─────────────────────────────────────────────────────
 
 
+def _write_env_updates(path: Path, updates: dict[str, str]) -> None:
+    """Update keys in an .env file without dropping comments or other keys."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    seen: set[str] = set()
+    output: list[str] = []
+    for line in lines:
+        key = line.split("=", 1)[0].strip() if "=" in line else ""
+        if key and not line.lstrip().startswith("#") and key in updates:
+            output.append(f"{key}={updates[key]}")
+            seen.add(key)
+        else:
+            output.append(line)
+    missing = [key for key in updates if key not in seen]
+    if missing:
+        if output and output[-1].strip():
+            output.append("")
+        output.extend(f"{key}={updates[key]}" for key in missing)
+    path.write_text("\n".join(output).rstrip("\n") + "\n", encoding="utf-8")
+
+
 class SettingsDialog(ctk.CTkToplevel):
     """Settings window."""
 
@@ -1686,26 +1706,22 @@ class SettingsDialog(ctk.CTkToplevel):
 
     def save(self) -> None:
         env_path = APP_ENV_PATH
-        lines = [
-            f"TG_API_ID={self.api_id_entry.get()}",
-            f"TG_API_HASH={self.api_hash_entry.get()}",
-            f"OPENAI_API_KEY={self.openai_entry.get()}",
-            f"TRANSLATE_MODEL={self.model_combo.get()}",
-            f"LANGUAGE={self._lang_map.get(self.lang_combo.get(), self.lang_combo.get())}",
-        ]
+        updates = {
+            "TG_API_ID": self.api_id_entry.get(),
+            "TG_API_HASH": self.api_hash_entry.get(),
+            "OPENAI_API_KEY": self.openai_entry.get(),
+            "TRANSLATE_MODEL": self.model_combo.get(),
+            "LANGUAGE": self._lang_map.get(self.lang_combo.get(), self.lang_combo.get()),
+        }
         try:
             env_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(env_path, "w") as f:
-                f.write("\n".join(lines) + "\n")
+            _write_env_updates(env_path, updates)
             try:
                 os.chmod(env_path, 0o600)  # τα .env να μην είναι readable από άλλους
             except Exception:
                 pass
-            os.environ["TG_API_ID"] = self.api_id_entry.get()
-            os.environ["TG_API_HASH"] = self.api_hash_entry.get()
-            os.environ["OPENAI_API_KEY"] = self.openai_entry.get()
-            os.environ["TRANSLATE_MODEL"] = self.model_combo.get()
-            os.environ["LANGUAGE"] = self._lang_map.get(self.lang_combo.get(), self.lang_combo.get())
+            for key, value in updates.items():
+                os.environ[key] = value
             self.destroy()
         except Exception as e:
             _ctk_dialog(_("error.dialog_title"), _("settings.save_error_msg", error=str(e)), parent=self)
