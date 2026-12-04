@@ -119,6 +119,7 @@ class ChatInfo:
         self.has_unread: bool = dialog.unread_count > 0
         self.is_user: bool = dialog.is_user
         self.is_group: bool = dialog.is_group
+        self.is_channel: bool = dialog.is_channel
 
     @property
     def kind_icon(self) -> str:
@@ -516,11 +517,25 @@ SUMMARY_BATCH_CHARS = int(os.environ.get("SUMMARY_BATCH_CHARS", "6000"))
 
 
 def _message_link(chat: ChatInfo, msg_id: int) -> str:
-    """Build a Telegram message link for a chat, or '' if unknown."""
+    """Build a public Telegram message link, or '' when none exists.
+
+    Private user chats and legacy basic groups have no t.me message links.
+    Channel/supergroup ids look like -100<internal_id>; the /c/ URL uses
+    only the internal id, so the -100 prefix must be stripped.
+    """
     try:
+        if not msg_id or chat.is_user:
+            return ""
         if chat.username:
             return f"https://t.me/{chat.username}/{msg_id}"
-        return f"https://t.me/c/{chat.id}/{msg_id}"
+        if not chat.is_channel:
+            return ""
+        chat_id = str(chat.id)
+        if chat_id.startswith("-100"):
+            chat_id = chat_id[4:]
+        elif chat_id.startswith("-"):
+            chat_id = chat_id[1:]
+        return f"https://t.me/c/{chat_id}/{msg_id}"
     except Exception:
         return ""
 
