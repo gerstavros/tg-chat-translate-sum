@@ -55,6 +55,8 @@ from .backend import (
     translate_chat_sync,
 )
 
+from .providers import get_llm_config
+
 from . import APP_VERSION
 
 # ── Theme ───────────────────────────────────────────────────────────────
@@ -768,9 +770,13 @@ class App(ctk.CTk):
 
     def _do_translate(self, chat, only_unread, msg_count) -> None:
         self._translate_pending_filter = {"only_unread": only_unread, "msg_count": msg_count}
-        api_key = os.environ.get("OPENAI_API_KEY")
+        provider, api_key, model = get_llm_config()
         if not api_key:
-            _ctk_dialog(_("error.dialog_title"), _("error.api_key_not_found"), parent=self)
+            _ctk_dialog(
+                _("error.dialog_title"),
+                _("error.api_key_not_found", env=provider.api_key_env, provider=provider.name),
+                parent=self,
+            )
             return
         self._current_chat = chat
         self.tab_view.set(_("tab.translate"))
@@ -784,7 +790,6 @@ class App(ctk.CTk):
         self._set_retranslate_state("disabled")
 
         def _fetch_phase():
-            from .backend import translate_chat_sync
             async def _fetch_only():
                 from .backend import create_telegram_client, fetch_unread_messages, fetch_last_messages
                 import io
@@ -878,12 +883,19 @@ class App(ctk.CTk):
                 if i % 3 == 0:
                     self.after(0, lambda p=(i + 1) / total: self.progress_bar.set(p))
 
-            self.after(0, lambda: self.footer_label.configure(text=_("translate.translating", count=total, model=MODEL)))
+            self.after(0, lambda: self.footer_label.configure(text=_("translate.translating", count=total, model=model)))
             from .backend import translate_messages
             try:
-                translations = translate_messages(raw_msgs, api_key, MODEL, progress_callback=lambda n, t: self.after(0, lambda: self.progress_bar.set(n / t)))
+                translations = translate_messages(
+                    raw_msgs,
+                    api_key,
+                    model,
+                    progress_callback=lambda n, t: self.after(0, lambda: self.progress_bar.set(n / t)),
+                    base_url=provider.base_url,
+                    headers=provider.headers,
+                )
             except Exception as err:
-                self.after(0, lambda err=err: self._show_translate_error(err, MODEL))
+                self.after(0, lambda err=err: self._show_translate_error(err, model))
                 return
             self._translated_msgs = translations
             for i, minfo in enumerate(translations):
@@ -891,7 +903,7 @@ class App(ctk.CTk):
                 self.after(0, lambda idx=i, t=t: self._update_bubble_translation(idx, t))
             total_chars = sum(len(m.text or "") for m in raw_msgs)
             est_cost = (total_chars / 4 / 1000) * 0.00015
-            self.after(0, lambda: self.footer_label.configure(text=_("translate.done", count=total, cost=est_cost, model=MODEL)))
+            self.after(0, lambda: self.footer_label.configure(text=_("translate.done", count=total, cost=est_cost, model=model)))
             self.after(0, lambda: self.progress_bar.set(1))
             self.after(0, lambda: self.mark_read_btn.configure(state="normal"))
             self.after(0, lambda: self.copy_btn.configure(state="normal"))
@@ -911,18 +923,26 @@ class App(ctk.CTk):
 
         def _run():
             try:
-                api_key = os.environ.get("OPENAI_API_KEY")
+                provider, api_key, model = get_llm_config()
                 if not api_key:
-                    self.after(0, lambda: (self.summary_progress.stop(), self.summary_progress.set(0), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, _("error.env_missing")), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.failed"))))
+                    missing = _(
+                        "error.api_key_not_found",
+                        env=provider.api_key_env,
+                        provider=provider.name,
+                    )
+                    self.after(0, lambda: (self.summary_progress.stop(), self.summary_progress.set(0), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, missing), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.failed"))))
                     return
                 digest, count = summarize_chat_sync(
                     chat,
                     api_key,
+                    model=model,
                     max_msgs=msg_count or MAX_PER_CHAT,
                     only_unread=only_unread,
                     progress_callback=lambda done, total: self.after(
                         0, lambda: (self.summary_progress.configure(mode="determinate"), self.summary_progress.set(done / total if total else 1), self.summary_progress.configure(maximum=1))
                     ),
+                    base_url=provider.base_url,
+                    headers=provider.headers,
                 )
                 display = digest if digest else _("summary.empty")
                 self.after(0, lambda: (self.summary_progress.stop(), self.summary_progress.set(1), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, display), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.done")), self.summary_mark_read_btn.configure(state="normal")))
@@ -1280,11 +1300,14 @@ class App(ctk.CTk):
                 raw_msgs.append(raw)
         if not raw_msgs:
             return
-        api_key = os.environ.get("OPENAI_API_KEY")
+        provider, api_key, model = get_llm_config()
         if not api_key:
-            _ctk_dialog(_("error.dialog_title"), _("error.api_key_not_found"), parent=self)
+            _ctk_dialog(
+                _("error.dialog_title"),
+                _("error.api_key_not_found", env=provider.api_key_env, provider=provider.name),
+                parent=self,
+            )
             return
-        model = os.environ.get("TRANSLATE_MODEL", MODEL)
         self.mark_read_btn.configure(state="disabled")
         self.copy_btn.configure(state="disabled")
         self._set_retranslate_state("disabled")
@@ -1294,7 +1317,13 @@ class App(ctk.CTk):
         def _work():
             try:
                 from .backend import translate_messages
-                new_msgs = translate_messages(raw_msgs, api_key, model)
+                new_msgs = translate_messages(
+                    raw_msgs,
+                    api_key,
+                    model,
+                    base_url=provider.base_url,
+                    headers=provider.headers,
+                )
                 self.after(0, lambda: self._update_all_bubbles(new_msgs))
                 self.after(0, lambda: self.progress_bar.set(1))
                 self.after(0, lambda: self.footer_label.configure(text=_("translate.done", count=len(new_msgs), cost=0, model=model)))
