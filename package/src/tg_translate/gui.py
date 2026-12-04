@@ -1324,15 +1324,31 @@ class App(ctk.CTk):
         self.after(500, self.load_chats)
 
     def summary_mark_read(self) -> None:
-        """Mark the summarized chat as read."""
-        from .backend import mark_read_sync
-        if hasattr(self, "_current_chat") and self._current_chat:
+        """Mark the summarized chat as read without blocking the Tk thread."""
+        chat = getattr(self, "_current_chat", None)
+        if not chat:
+            return
+        self.summary_mark_read_btn.configure(state="disabled")
+
+        def _work():
             try:
-                mark_read_sync(self._current_chat, 0)
-                self.footer_label.configure(text=_("translate.mark_read_ok"))
-                self.summary_mark_read_btn.configure(state="disabled")
+                mark_read_sync(chat, 0)
             except Exception as e:
-                _ctk_dialog(_("error.dialog_title"), str(e), parent=self)
+                err = str(e)
+                self.after(0, lambda err=err: self._on_summary_mark_read_error(err))
+                return
+            self.after(0, self._on_summary_marked_read)
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_summary_marked_read(self) -> None:
+        self.footer_label.configure(text=_("translate.mark_read_ok"))
+        self.summary_mark_read_btn.configure(state="disabled")
+        self.after(500, self.load_chats)
+
+    def _on_summary_mark_read_error(self, error: str) -> None:
+        self.summary_mark_read_btn.configure(state="normal")
+        _ctk_dialog(_("error.dialog_title"), error, parent=self)
 
     def copy_translations(self) -> None:
         """Copy all translations from right-column bubbles."""
