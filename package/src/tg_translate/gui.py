@@ -123,6 +123,14 @@ def _restyle_inline_tags(tw) -> None:
         tw.tag_config("pre", foreground=c["pre_fg"], background=c["pre_bg"])
 
 
+def _bind_link_tag(tw, tag: str, url: str) -> None:
+    """Style a per-link tag and open its own URL when clicked."""
+    tw.tag_config(tag, foreground="#00aaff", underline=True)
+    tw.tag_bind(tag, "<Button-1>", lambda e, u=url: webbrowser.open(u))
+    tw.tag_bind(tag, "<Enter>", lambda e, w=tw: w.configure(cursor="hand2"))
+    tw.tag_bind(tag, "<Leave>", lambda e, w=tw: w.configure(cursor=""))
+
+
 def _apply_formatting(widget, text: str) -> None:
     # Use internal _textbox for CTkTextbox (bypasses font restriction in tag_config)
     if hasattr(widget, '_textbox'):
@@ -138,7 +146,7 @@ def _apply_formatting(widget, text: str) -> None:
         r"(?P<link>\[([^\]]+)\]\(([^)]+)\))"
     )
 
-    for tag_name in ("bold", "italic", "strike", "code", "pre", "link", "sep"):
+    for tag_name in ("bold", "italic", "strike", "code", "pre", "sep"):
         if tag_name not in tw.tag_names():
             if tag_name == "bold":
                 tw.tag_config("bold", font=("TkDefaultFont", 12, "bold"))
@@ -148,12 +156,11 @@ def _apply_formatting(widget, text: str) -> None:
                 tw.tag_config("strike", overstrike=True, font=("TkDefaultFont", 12, "overstrike"))
             elif tag_name in ("code", "pre"):
                 tw.tag_config(tag_name, font=("Courier", 11))
-            elif tag_name == "link":
-                tw.tag_config("link", foreground="#00aaff", underline=True)
             elif tag_name == "sep":
                 tw.tag_config("sep", foreground="#888888", font=("TkDefaultFont", 9))
     _restyle_inline_tags(tw)
 
+    link_seq = getattr(tw, "_mdlink_seq", 0)
     pos = 0
     while pos < len(text):
         match = re.search(pattern, text[pos:], re.DOTALL)
@@ -185,15 +192,14 @@ def _apply_formatting(widget, text: str) -> None:
             link_match = re.match(r"\[([^\]]+)\]\(([^)]+)\)", match.group(0))
             if link_match:
                 link_text, link_url = link_match.group(1), link_match.group(2)
-                start = tw.index("end-1c")
-                tw.insert("end", link_text, "link")
-                end = tw.index("end-1c")
-                tw.tag_bind("link", "<Button-1>", lambda e, u=link_url: webbrowser.open(u))
-                tw.tag_bind("link", "<Enter>", lambda e: widget.configure(cursor="hand2"))
-                tw.tag_bind("link", "<Leave>", lambda e: widget.configure(cursor=""))
+                link_seq += 1
+                link_tag = f"mdlink_{link_seq}"
+                tw.insert("end", link_text, link_tag)
+                _bind_link_tag(tw, link_tag, link_url)
 
         pos += match.end()
 
+    tw._mdlink_seq = link_seq
     tw.insert("end", "\n")
 
 
