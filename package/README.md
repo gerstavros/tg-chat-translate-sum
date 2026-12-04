@@ -26,7 +26,7 @@ I made it in Python because of existing libraries (telethon, unread), and used T
 
 ## License
 
-Apache 2.0.
+GPL-3.0-or-later. See [LICENSE](LICENSE) for the full text.
 
 This project uses:
 - [unread](https://github.com/maxbolgarin/unread) (Apache 2.0) for AI summaries
