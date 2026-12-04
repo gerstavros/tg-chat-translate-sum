@@ -1473,6 +1473,12 @@ class App(ctk.CTk):
         """Rebuild main window after language change — destroy & recreate all."""
         # Save current chat selection
         saved_chat = self._current_chat
+        # Drop references to widgets that are about to be destroyed; otherwise
+        # theme switching, retranslate or copy would touch dead Tcl windows.
+        self._msg_frames.clear()
+        self._raw_msg_map.clear()
+        self._photo_refs.clear()
+        self._translated_msgs = []
         # Destroy all widgets inside main_frame
         for w in self.main_frame.winfo_children():
             w.destroy()
