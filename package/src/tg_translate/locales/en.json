@@ -87,6 +87,7 @@
   "summary.dialog_count_prompt": "How many messages to summarize?",
   "image_viewer.title": "Image Viewer",
   "image_viewer.close": "Close",
+  "image_viewer.error_msg": "Could not open image:\n{error}",
   "settings.saved_title": "Success",
   "settings.saved_msg": "Settings saved.",
   "chats.column.username": "Username",

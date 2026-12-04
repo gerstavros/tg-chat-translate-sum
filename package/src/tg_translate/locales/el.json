@@ -87,6 +87,7 @@
   "summary.dialog_count_prompt": "Πόσα μηνύματα να συνοψιστούν;",
   "image_viewer.title": "Προβολή εικόνας",
   "image_viewer.close": "Κλείσιμο",
+  "image_viewer.error_msg": "Δεν ήταν δυνατό το άνοιγμα της εικόνας:\n{error}",
   "settings.saved_title": "Επιτυχία",
   "settings.saved_msg": "Οι ρυθμίσεις αποθηκεύτηκαν.\nΈγινε επαναφόρτωση.",
   "chats.column.username": "Username",
