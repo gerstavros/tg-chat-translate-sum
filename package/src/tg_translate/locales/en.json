@@ -41,6 +41,8 @@
   "settings.telegram": "Telegram",
   "settings.openai": "OpenAI",
   "settings.provider": "AI provider",
+  "settings.provider_label": "Provider:",
+  "settings.api_key_for": "API key ({provider}):",
   "settings.translation": "Translation",
   "settings.save": "Save",
   "settings.saved": "Settings saved.",

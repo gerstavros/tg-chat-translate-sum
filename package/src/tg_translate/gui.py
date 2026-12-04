@@ -55,7 +55,7 @@ from .backend import (
     translate_chat_sync,
 )
 
-from .providers import get_llm_config
+from .providers import PROVIDERS, get_llm_config, get_model, get_provider, get_provider_id
 
 from . import APP_VERSION
 
@@ -1651,8 +1651,15 @@ class SettingsDialog(ctk.CTkToplevel):
 
         self.current_api_id = os.environ.get("TG_API_ID", "")
         self.current_api_hash = os.environ.get("TG_API_HASH", "")
-        self.current_openai = os.environ.get("OPENAI_API_KEY", "")
-        self.current_model = os.environ.get("TRANSLATE_MODEL", MODEL)
+        self.current_provider = get_provider_id()
+        self._api_keys = {
+            provider.api_key_env: os.environ.get(provider.api_key_env, "")
+            for provider in PROVIDERS.values()
+        }
+        self._models = {
+            provider_id: get_model(provider)
+            for provider_id, provider in PROVIDERS.items()
+        }
 
         self.current_lang = get_language()
 
@@ -1664,8 +1671,43 @@ class SettingsDialog(ctk.CTkToplevel):
         if need > 500:
             self.geometry(f"500x{min(need + 40, 800)}")
 
+    def _provider(self):
+        """Return the provider currently selected in the dialog."""
+        return get_provider(self.current_provider)
+
+    def _capture_current(self) -> None:
+        """Remember the key/model edits before switching provider or rebuilding."""
+        provider = self._provider()
+        self._api_keys[provider.api_key_env] = self.api_key_entry.get()
+        self._models[provider.id] = self.model_combo.get().strip() or provider.default_model
+
+    def _api_key_label_text(self, provider) -> str:
+        return _("settings.api_key_for", provider=provider.name)
+
+    def _set_api_key_entry(self, provider) -> None:
+        self.api_key_label.configure(text=self._api_key_label_text(provider))
+        self.api_key_entry.configure(placeholder_text=provider.api_key_env)
+        self.api_key_entry.delete(0, "end")
+        key = self._api_keys.get(provider.api_key_env, "")
+        if key:
+            self.api_key_entry.insert(0, key)
+
+    def _on_provider_change(self, choice: str) -> None:
+        """Swap the API key and model fields to the selected provider."""
+        self._capture_current()
+        provider_id = next(
+            (pid for pid, p in PROVIDERS.items() if p.name == choice),
+            self.current_provider,
+        )
+        self.current_provider = provider_id
+        provider = self._provider()
+        self._set_api_key_entry(provider)
+        self.model_combo.configure(values=list(provider.models))
+        self.model_combo.set(self._models.get(provider.id, provider.default_model))
+
     def _on_lang_change(self, choice: str) -> None:
         """αλλαγή γλώσσας αμέσως"""
+        self._capture_current()
         code = self._lang_map.get(choice, choice)
         set_language(code)
         self.current_lang = get_language()
@@ -1678,6 +1720,7 @@ class SettingsDialog(ctk.CTkToplevel):
 
     def _build_ui(self) -> None:
         base_pad = {"padx": 20, "pady": 6}
+        provider = self._provider()
 
         ctk.CTkLabel(self, text=_("settings.telegram"), font=("", 14, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
@@ -1692,41 +1735,52 @@ class SettingsDialog(ctk.CTkToplevel):
         self.api_hash_entry.insert(0, self.current_api_hash)
         self.api_hash_entry.grid(row=2, column=1, sticky="w", **base_pad)
 
-        ctk.CTkLabel(self, text=_("settings.openai"), font=("", 14, "bold")).grid(
+        ctk.CTkLabel(self, text=_("settings.provider"), font=("", 14, "bold")).grid(
             row=3, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
 
-        ctk.CTkLabel(self, text=_("settings.api_key")).grid(row=4, column=0, sticky="e", **base_pad)
-        self.openai_entry = ctk.CTkEntry(self, width=300, show="*")
-        self.openai_entry.insert(0, self.current_openai)
-        self.openai_entry.grid(row=4, column=1, sticky="w", **base_pad)
+        ctk.CTkLabel(self, text=_("settings.provider_label")).grid(
+            row=4, column=0, sticky="e", **base_pad)
+        self._provider_names = {p.name: pid for pid, p in PROVIDERS.items()}
+        self.provider_combo = ctk.CTkOptionMenu(
+            self, values=list(self._provider_names), width=200,
+            command=self._on_provider_change,
+        )
+        self.provider_combo.set(provider.name)
+        self.provider_combo.grid(row=4, column=1, sticky="w", **base_pad)
+
+        self.api_key_label = ctk.CTkLabel(self, text=self._api_key_label_text(provider))
+        self.api_key_label.grid(row=5, column=0, sticky="e", **base_pad)
+        self.api_key_entry = ctk.CTkEntry(self, width=300, show="*")
+        self.api_key_entry.grid(row=5, column=1, sticky="w", **base_pad)
+        self._set_api_key_entry(provider)
 
         ctk.CTkLabel(self, text=_("settings.translation"), font=("", 14, "bold")).grid(
-            row=5, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
+            row=6, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
 
-        ctk.CTkLabel(self, text=_("settings.model")).grid(row=6, column=0, sticky="e", **base_pad)
+        ctk.CTkLabel(self, text=_("settings.model")).grid(row=7, column=0, sticky="e", **base_pad)
         self.model_combo = ctk.CTkComboBox(
-            self, values=["gpt-4.1-mini", "gpt-4.1-nano", "gpt-4o-mini", "gpt-5.4-mini"], width=200)
-        self.model_combo.set(self.current_model)
-        self.model_combo.grid(row=6, column=1, sticky="w", **base_pad)
+            self, values=list(provider.models), width=300)
+        self.model_combo.set(self._models.get(provider.id, provider.default_model))
+        self.model_combo.grid(row=7, column=1, sticky="w", **base_pad)
 
         # ── Language ──
         ctk.CTkLabel(self, text=_("settings.lang_section"), font=("", 14, "bold")).grid(
-            row=7, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
+            row=8, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
         lang_list = available_languages()
         # Map display name -> language code
         self._lang_map = {name: code for code, name in lang_list}
         lang_names = list(self._lang_map.keys())
-        ctk.CTkLabel(self, text=_("settings.language")).grid(row=8, column=0, sticky="e", **base_pad)
+        ctk.CTkLabel(self, text=_("settings.language")).grid(row=9, column=0, sticky="e", **base_pad)
         # Find current name from current code
         current_name = next((n for c, n in lang_list if c == self.current_lang), lang_names[0])
         def _on_lang(val):
             self._on_lang_change(val)
         self.lang_combo = ctk.CTkOptionMenu(self, values=lang_names, width=200, command=_on_lang)
         self.lang_combo.set(current_name)
-        self.lang_combo.grid(row=8, column=1, sticky="w", **base_pad)
+        self.lang_combo.grid(row=9, column=1, sticky="w", **base_pad)
 
         btn_frame = ctk.CTkFrame(self, fg_color="transparent")
-        btn_frame.grid(row=9, column=0, columnspan=2, pady=(12, 4))
+        btn_frame.grid(row=10, column=0, columnspan=2, pady=(12, 4))
         btn_frame.grid_columnconfigure((0, 1), weight=1)
 
         ctk.CTkButton(btn_frame, text=_("settings.save"), command=self.save).grid(row=0, column=0, padx=10)
@@ -1737,17 +1791,23 @@ class SettingsDialog(ctk.CTkToplevel):
 
         # version indicator
         ctk.CTkLabel(self, text=f"v{APP_VERSION}", font=("", 10), text_color="#888888").grid(
-            row=10, column=0, columnspan=2, pady=(2, 10))
+            row=11, column=0, columnspan=2, pady=(2, 10))
 
     def save(self) -> None:
         env_path = APP_ENV_PATH
+        provider = self._provider()
+        self._capture_current()
         updates = {
             "TG_API_ID": self.api_id_entry.get(),
             "TG_API_HASH": self.api_hash_entry.get(),
-            "OPENAI_API_KEY": self.openai_entry.get(),
-            "TRANSLATE_MODEL": self.model_combo.get(),
+            "LLM_PROVIDER": provider.id,
+            "TRANSLATE_MODEL": self._models[provider.id],
             "LANGUAGE": self._lang_map.get(self.lang_combo.get(), self.lang_combo.get()),
         }
+        for env_key, value in self._api_keys.items():
+            updates[env_key] = value
+        for provider_id, model in self._models.items():
+            updates[f"{provider_id.upper()}_MODEL"] = model
         try:
             env_path.parent.mkdir(parents=True, exist_ok=True)
             _write_env_updates(env_path, updates)

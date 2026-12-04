@@ -41,6 +41,8 @@
   "settings.telegram": "Telegram",
   "settings.openai": "OpenAI",
   "settings.provider": "Πάροχος AI",
+  "settings.provider_label": "Πάροχος:",
+  "settings.api_key_for": "Κλειδί API ({provider}):",
   "settings.translation": "Μετάφραση",
   "settings.save": "Αποθήκευση",
   "settings.saved": "Οι ρυθμίσεις αποθηκεύτηκαν.",
