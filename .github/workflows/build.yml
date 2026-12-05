@@ -104,6 +104,8 @@ jobs:
         run: find artifacts -type f -printf '%p %s bytes\n'
       - name: Resolve version tag
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -115,8 +117,13 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release_exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_exists=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish GitHub release
-        if: steps.version.outputs.exists == 'true'
+        if: steps.version.outputs.exists == 'true' && steps.version.outputs.release_exists == 'false'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -124,22 +131,7 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.version.outputs.tag }}"
           mapfile -t FILES < <(find artifacts -type f)
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${FILES[@]}" --clobber
-          else
-            gh release create "$TAG" "${FILES[@]}" \
-              --verify-tag \
-              --title "$TAG" \
-              --notes "added openrouter and opencode providers, bug fixes, speed optimization"
-          fi
-      - name: Remove Arch debug package
-        if: steps.version.outputs.exists == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${{ steps.version.outputs.tag }}"
-          for name in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -- '-debug-' || true); do
-            gh release delete-asset "$TAG" "$name" --yes || true
-          done
+          gh release create "$TAG" "${FILES[@]}" \
+            --verify-tag \
+            --title "$TAG" \
+            --notes "added openrouter and opencode providers, bug fixes, speed optimization"
