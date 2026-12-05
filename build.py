@@ -40,6 +40,10 @@ def build():
         "--collect-data", "customtkinter",
         # Ensure package src is in search path
         "--paths", os.path.join(PACKAGE_DIR, "src"),
+        # Runtime does not need packaging tools; they only bloat startup.
+        "--exclude-module", "setuptools",
+        "--exclude-module", "pkg_resources",
+        "--exclude-module", "_distutils_hack",
         # Assets
         "--add-data", f"{theme_dir}{os.pathsep}tg_translate/assets",
         "--add-data", f"{locale_dir}{os.pathsep}tg_translate/locales",
