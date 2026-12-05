@@ -30,7 +30,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(package/.venv/bin/python -c "import sys; sys.path.insert(0, 'package/src'); import tg_translate; print(tg_translate.APP_VERSION)")
+          VERSION=$(sed -n 's/^APP_VERSION = "\([^"]*\)"/\1/p' package/src/tg_translate/__init__.py)
           chmod +x packaging/linux/build_deb.sh packaging/linux/build_rpm.sh
           packaging/linux/build_deb.sh dist/tg-translate-sum "$VERSION" dist/release
           packaging/linux/build_rpm.sh dist/tg-translate-sum "$VERSION" dist/release
@@ -79,7 +79,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          VERSION=$(python3 -c "import sys; sys.path.insert(0, 'package/src'); import tg_translate; print(tg_translate.APP_VERSION)")
+          VERSION=$(sed -n 's/^APP_VERSION = "\([^"]*\)"/\1/p' package/src/tg_translate/__init__.py)
           TAG="tg-chat-translate-sum-$VERSION"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           if git rev-parse "$TAG" >/dev/null 2>&1; then
