@@ -1,7 +1,7 @@
 """tg-translate — Telegram full-translation & summary companion."""
 
 # κράτα το ίδιο με το version στο package/pyproject.toml
-APP_VERSION = "0.2.5"
+APP_VERSION = "0.2.6"
 
 from .backend import (
     ChatInfo,
