@@ -17,7 +17,7 @@ except ImportError:
 
 import customtkinter as ctk
 
-_ICON_CACHE: dict[str, ctk.CTkImage] = {}
+_ICON_CACHE: dict[tuple[str, int], ctk.CTkImage] = {}
 _ICONS_DIR = Path(__file__).parent / "assets"
 
 
@@ -36,7 +36,7 @@ def _load_svg(name: str, size=24) -> ctk.CTkImage | None:
         img = Image.open(io.BytesIO(png_data))
         img = img.convert("RGBA") if img.mode != "RGBA" else img
         ctk_img = ctk.CTkImage(img, size=(size, size))
-        _ICON_CACHE[name] = ctk_img
+        _ICON_CACHE[(name, size)] = ctk_img
         return ctk_img
     except ImportError:
         pass
@@ -55,7 +55,7 @@ def _load_svg(name: str, size=24) -> ctk.CTkImage | None:
             img = Image.open(io.BytesIO(result.stdout))
             img = img.convert("RGBA") if img.mode != "RGBA" else img
             ctk_img = ctk.CTkImage(img, size=(size, size))
-            _ICON_CACHE[name] = ctk_img
+            _ICON_CACHE[(name, size)] = ctk_img
             return ctk_img
     except (FileNotFoundError, Exception):
         pass
@@ -63,8 +63,9 @@ def _load_svg(name: str, size=24) -> ctk.CTkImage | None:
     return None
 
 def _make_icon(name: str, draw_func, size=24) -> ctk.CTkImage | None:
-    if name in _ICON_CACHE:
-        return _ICON_CACHE[name]
+    key = (name, size)
+    if key in _ICON_CACHE:
+        return _ICON_CACHE[key]
     if Image is None:
         return None
 
@@ -72,7 +73,7 @@ def _make_icon(name: str, draw_func, size=24) -> ctk.CTkImage | None:
     draw = ImageDraw.Draw(img)
     draw_func(draw, size)
     ctk_img = ctk.CTkImage(img, size=(size, size))
-    _ICON_CACHE[name] = ctk_img
+    _ICON_CACHE[key] = ctk_img
     return ctk_img
 
 
@@ -185,6 +186,10 @@ _ICONS = {
 
 
 def get(name: str, size=24) -> ctk.CTkImage | None:
+    key = (name, size)
+    cached = _ICON_CACHE.get(key)
+    if cached is not None:
+        return cached
     # Try SVG file first
     svg_icon = _load_svg(name, size)
     if svg_icon is not None:
