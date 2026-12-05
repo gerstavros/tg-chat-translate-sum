@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Chat Translate & Sum for Telegram
+Name[el]=Μετάφραση & Περίληψη για Telegram
+Comment=Translate and summarize Telegram chats, channels and groups
+Comment[el]=Μετάφραση και περίληψη συνομιλιών, καναλιών και ομάδων Telegram
+Exec=tg-translate-sum
+Icon=tg-translate-sum
+Terminal=false
+Categories=Utility;Network;Chat;
+StartupWMClass=tg-translate-sum

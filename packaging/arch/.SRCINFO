@@ -1,0 +1,21 @@
+pkgbase = tg-translate-sum-bin
+	pkgdesc = Telegram chat translator and summarizer (prebuilt binary)
+	pkgver = 0.2.6
+	pkgrel = 1
+	url = https://github.com/gerstavros/tg-chat-translate-sum
+	arch = x86_64
+	license = GPL-3.0-or-later
+	depends = xdg-utils
+	optdepends = vlc: embedded video playback
+	provides = tg-translate-sum
+	conflicts = tg-translate-sum
+	source = tg-translate-sum-0.2.6::https://github.com/gerstavros/tg-chat-translate-sum/releases/download/tg-chat-translate-sum-0.2.6/tg-translate-sum
+	source = tg-translate-sum.desktop
+	source = tg-translate-sum.png
+	source = LICENSE
+	sha256sums = aeb4c9f8579bdc22924fde36246932d4cff831604e73a388d1ab035a8a139185
+	sha256sums = 62119861d9e9cb938368990b1cd678d3406b3624a16f651f315fb0c1719ab00b
+	sha256sums = db1db9cb55d2ac323cf305f8aeb8ff974f8a92e19dac9bd77260927a6a26f792
+	sha256sums = 66f143219ca09df59d3b68862ae7e6eb6fb4d37724c7997a592c8ac51d57a938
+
+pkgname = tg-translate-sum-bin
