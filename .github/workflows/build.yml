@@ -61,8 +61,36 @@ jobs:
           name: windows
           path: dist/tg-translate-sum.exe
 
+  arch:
+    needs: [linux]
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install git
+        run: pacman -Sy --noconfirm git
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: linux-artifact
+      - name: Build Arch package
+        shell: bash
+        run: |
+          set -euo pipefail
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' >> /etc/sudoers
+          chown -R builder:builder .
+          VERSION=$(sed -n 's/^APP_VERSION = "\([^"]*\)"/\1/p' package/src/tg_translate/__init__.py)
+          BIN=$(find linux-artifact -type f -name tg-translate-sum | head -1)
+          chmod +x packaging/arch/build_ci.sh
+          su builder -c "bash packaging/arch/build_ci.sh '$BIN' '$VERSION' '$PWD/dist/release'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist/release/*.pkg.tar.zst
+
   release:
-    needs: [linux, windows]
+    needs: [linux, windows, arch]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -87,15 +115,20 @@ jobs:
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: Create GitHub release
+      - name: Publish GitHub release
         if: steps.version.outputs.exists == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.version.outputs.tag }}
-          name: ${{ steps.version.outputs.tag }}
-          body: "added openrouter and opencode providers, bug fixes, speed optimization"
-          files: artifacts/**/*
-          fail_on_unmatched_files: true
-          overwrite_files: true
-          draft: false
-          prerelease: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          mapfile -t FILES < <(find artifacts -type f)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --verify-tag \
+              --title "$TAG" \
+              --notes "added openrouter and opencode providers, bug fixes, speed optimization"
+          fi

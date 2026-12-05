@@ -29,3 +29,6 @@ build/
 
 # Git
 *.orig
+
+# Arch package build output
+*.pkg.tar.zst

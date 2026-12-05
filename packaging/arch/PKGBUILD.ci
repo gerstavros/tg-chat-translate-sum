@@ -1,0 +1,25 @@
+# CI-only PKGBUILD: builds from the binary produced by the Linux job.
+# The published AUR PKGBUILD downloads the release asset instead.
+pkgname=tg-translate-sum-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Telegram chat translator and summarizer (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/gerstavros/tg-chat-translate-sum"
+license=('GPL-3.0-or-later')
+depends=('xdg-utils')
+optdepends=('vlc: embedded video playback')
+provides=('tg-translate-sum')
+conflicts=('tg-translate-sum')
+source=("tg-translate-sum" "tg-translate-sum.desktop" "tg-translate-sum.png" "LICENSE")
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP')
+
+package() {
+    install -Dm755 "$srcdir/tg-translate-sum" "$pkgdir/usr/bin/tg-translate-sum"
+    install -Dm644 "$srcdir/tg-translate-sum.desktop" \
+        "$pkgdir/usr/share/applications/tg-translate-sum.desktop"
+    install -Dm644 "$srcdir/tg-translate-sum.png" \
+        "$pkgdir/usr/share/pixmaps/tg-translate-sum.png"
+    install -Dm644 "$srcdir/LICENSE" \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
