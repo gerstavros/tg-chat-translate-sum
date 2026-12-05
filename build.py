@@ -83,6 +83,8 @@ def build():
     result = subprocess.run(cmd)
     if result.returncode == 0:
         dest = os.path.join(OUTPUT_DIR, "tg-translate-sum")
+        if not os.path.exists(dest) and os.path.exists(dest + ".exe"):
+            dest += ".exe"
         print(f"\n Build successful!")
         print(f"   Executable: {dest}")
         print(f"   Size: {os.path.getsize(dest) / 1024 / 1024:.1f} MB")

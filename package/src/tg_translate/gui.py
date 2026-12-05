@@ -350,7 +350,9 @@ def _load_vlc():
     if vlc is None:
         try:
             import vlc as module
-        except ImportError:
+        except Exception:
+            # On Windows/macOS without VLC installed, python-vlc can fail
+            # while trying to load libvlc. Fall back to the OS default player.
             vlc = False
         else:
             vlc = module
