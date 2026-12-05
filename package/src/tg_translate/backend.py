@@ -850,6 +850,18 @@ async def download_video(client, msg) -> str | None:
     if size > 50 * 1024 * 1024:
         return None
     _ensure_video_dir()
+    # Reuse an earlier download of this same message instead of pulling it again.
+    for cached in sorted(
+        _VIDEO_TEMP.glob(f"{msg.id}_*"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    ):
+        try:
+            if cached.is_file() and cached.stat().st_size > 0:
+                return str(cached)
+        except OSError:
+            continue
+
     ext = ".mp4"
     if msg.video.mime_type:
         em = {"video/mp4": ".mp4", "video/quicktime": ".mov", "video/x-matroska": ".mkv", "video/webm": ".webm"}
