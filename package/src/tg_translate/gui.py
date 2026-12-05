@@ -699,16 +699,16 @@ class App(ctk.CTk):
 
         self.chat_tree = ttk.Treeview(
             list_frame,
-            columns=("kind", "name", "username", "unread"),
-            show="headings",
+            columns=("name", "username", "unread"),
+            show="tree headings",
             selectmode="browse",
             style="Chats.Treeview",
         )
-        self.chat_tree.heading("kind", text="")
+        self.chat_tree.heading("#0", text="")
         self.chat_tree.heading("name", text=_("chats.column.name"))
         self.chat_tree.heading("username", text=_("chats.column.username"))
         self.chat_tree.heading("unread", text=_("chats.column.unread"))
-        self.chat_tree.column("kind", width=44, minwidth=36, stretch=False, anchor="center")
+        self.chat_tree.column("#0", width=44, minwidth=36, stretch=False, anchor="center")
         self.chat_tree.column("name", width=280, minwidth=140, stretch=True, anchor="w")
         self.chat_tree.column("username", width=170, minwidth=90, stretch=False, anchor="w")
         self.chat_tree.column("unread", width=72, minwidth=48, stretch=False, anchor="e")
@@ -719,6 +719,7 @@ class App(ctk.CTk):
         self.chat_tree.configure(yscrollcommand=self.chat_scrollbar.set)
 
         self._chat_by_id: dict[int, ChatInfo] = {}
+        self._kind_images: dict[str, object] = {}
         self._selected_chat_id: int | None = None
         self.chat_tree.bind("<<TreeviewSelect>>", self._on_chat_tree_select)
         self.chat_tree.bind("<Double-1>", self._on_chat_tree_double_click)
@@ -773,15 +774,32 @@ class App(ctk.CTk):
             foreground=c["highlight_bg"],
         )
 
+    def _kind_photo(self, kind: str):
+        """Return the original SVG icon as a Treeview-compatible PhotoImage."""
+        if kind in self._kind_images:
+            return self._kind_images[kind]
+        icon = get(kind, 18)
+        if icon is None:
+            return None
+        try:
+            from PIL import ImageTk
+            photo = ImageTk.PhotoImage(icon._light_image)
+        except Exception:
+            return None
+        self._kind_images[kind] = photo
+        return photo
+
     def _insert_chat_row(self, chat: ChatInfo) -> None:
         uname = f"@{chat.username}" if chat.username else ""
-        kind = {"chat": "💬", "group": "👥", "channel": "📢"}.get(chat.kind_icon, "•")
+        photo = self._kind_photo(chat.kind_icon)
         tags = ("unread",) if chat.unread_count else ()
         self.chat_tree.insert(
             "",
             "end",
             iid=str(chat.id),
-            values=(kind, chat.name, uname, str(chat.unread_count) if chat.unread_count else ""),
+            text="" if photo else chat.kind_icon[0].upper(),
+            image=photo or "",
+            values=(chat.name, uname, str(chat.unread_count) if chat.unread_count else ""),
             tags=tags,
         )
 
