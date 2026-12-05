@@ -10,7 +10,7 @@
   "chats.column.name": "Name",
   "chats.column.unread": "Unread",
   "chats.button.translate": "Translate selected",
-  "chats.button.summary": "Summary via unread",
+  "chats.button.summary": "Summary",
   "chats.button.refresh": "Refresh",
   "chats.select_title": "Selection",
   "chats.select_hint": "Please select a chat first.",
