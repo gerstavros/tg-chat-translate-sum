@@ -18,8 +18,31 @@ except ImportError:
 import customtkinter as ctk
 
 _ICON_CACHE: dict[tuple[str, int], ctk.CTkImage] = {}
+_PNG_CACHE = {}
 _ICONS_DIR = Path(__file__).parent / "assets"
+_PNG_DIR = _ICONS_DIR / "icons"
 
+
+
+def _load_png(name: str, size=24) -> ctk.CTkImage | None:
+    """Use pre-rendered PNG icons when available (works in every frozen build)."""
+    if Image is None:
+        return None
+    path = _PNG_DIR / f"{name}.png"
+    if not path.exists():
+        return None
+    try:
+        img = _PNG_CACHE.get(name)
+        if img is None:
+            img = Image.open(path).convert("RGBA")
+            _PNG_CACHE[name] = img
+        if img.size != (size, size):
+            img = img.resize((size, size), Image.LANCZOS)
+        ctk_img = ctk.CTkImage(img, size=(size, size))
+        _ICON_CACHE[(name, size)] = ctk_img
+        return ctk_img
+    except Exception:
+        return None
 
 
 def _load_svg(name: str, size=24) -> ctk.CTkImage | None:
@@ -44,12 +67,20 @@ def _load_svg(name: str, size=24) -> ctk.CTkImage | None:
         pass
 
     try:
-        # Try rsvg-convert CLI
+        # Try rsvg-convert CLI. PyInstaller sets LD_LIBRARY_PATH to its
+        # extracted bundle; if the child inherits it, rsvg-convert can load
+        # incompatible bundled Cairo/Pango libraries and fail, leaving the
+        # app with the flat fallback icons. Run it with the system loader.
         import subprocess
         import io
+        env = os.environ.copy()
+        for key in ("LD_LIBRARY_PATH", "LD_PRELOAD",
+                    "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH"):
+            env.pop(key, None)
         result = subprocess.run(
             ["rsvg-convert", str(svg_path), "-w", str(size), "-h", str(size), "-f", "png"],
             capture_output=True,
+            env=env,
         )
         if result.returncode == 0:
             img = Image.open(io.BytesIO(result.stdout))
@@ -190,7 +221,10 @@ def get(name: str, size=24) -> ctk.CTkImage | None:
     cached = _ICON_CACHE.get(key)
     if cached is not None:
         return cached
-    # Try SVG file first
+    # Prefer pre-rendered PNGs so frozen builds do not depend on rsvg-convert.
+    png_icon = _load_png(name, size)
+    if png_icon is not None:
+        return png_icon
     svg_icon = _load_svg(name, size)
     if svg_icon is not None:
         return svg_icon
