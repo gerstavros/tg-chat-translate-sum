@@ -1812,8 +1812,9 @@ class SettingsDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.parent = parent
         self.title(_("settings.title"))
-        self.geometry("500x500")
-        self.resizable(False, False)
+        self.geometry("620x620")
+        self.resizable(True, True)
+        self.minsize(560, 520)
 
         self.current_api_id = os.environ.get("TG_API_ID", "")
         self.current_api_hash = os.environ.get("TG_API_HASH", "")
@@ -1831,11 +1832,13 @@ class SettingsDialog(ctk.CTkToplevel):
 
         self._build_ui()
 
-        # fitting
+    def _fit_window(self) -> None:
+        """Size the dialog to its content without clipping the input fields."""
         self.update_idletasks()
-        need = self.winfo_reqheight()
-        if need > 500:
-            self.geometry(f"500x{min(need + 40, 800)}")
+        width = max(620, self.winfo_reqwidth())
+        height = min(max(620, self.winfo_reqheight() + 20), 900)
+        self.geometry(f"{width}x{height}")
+        self.minsize(min(width, 560), 520)
 
     def _provider(self):
         """Return the provider currently selected in the dialog."""
@@ -1887,6 +1890,8 @@ class SettingsDialog(ctk.CTkToplevel):
     def _build_ui(self) -> None:
         base_pad = {"padx": 20, "pady": 6}
         provider = self._provider()
+        self.grid_columnconfigure(0, weight=0)
+        self.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(self, text=_("settings.telegram"), font=("", 14, "bold")).grid(
             row=0, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
@@ -1894,12 +1899,12 @@ class SettingsDialog(ctk.CTkToplevel):
         ctk.CTkLabel(self, text=_("settings.api_id")).grid(row=1, column=0, sticky="e", **base_pad)
         self.api_id_entry = ctk.CTkEntry(self, width=300, show="*")
         self.api_id_entry.insert(0, self.current_api_id)
-        self.api_id_entry.grid(row=1, column=1, sticky="w", **base_pad)
+        self.api_id_entry.grid(row=1, column=1, sticky="ew", **base_pad)
 
         ctk.CTkLabel(self, text=_("settings.api_hash")).grid(row=2, column=0, sticky="e", **base_pad)
         self.api_hash_entry = ctk.CTkEntry(self, width=300, show="*")
         self.api_hash_entry.insert(0, self.current_api_hash)
-        self.api_hash_entry.grid(row=2, column=1, sticky="w", **base_pad)
+        self.api_hash_entry.grid(row=2, column=1, sticky="ew", **base_pad)
 
         ctk.CTkLabel(self, text=_("settings.provider"), font=("", 14, "bold")).grid(
             row=3, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
@@ -1917,7 +1922,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self.api_key_label = ctk.CTkLabel(self, text=self._api_key_label_text(provider))
         self.api_key_label.grid(row=5, column=0, sticky="e", **base_pad)
         self.api_key_entry = ctk.CTkEntry(self, width=300, show="*")
-        self.api_key_entry.grid(row=5, column=1, sticky="w", **base_pad)
+        self.api_key_entry.grid(row=5, column=1, sticky="ew", **base_pad)
         self._set_api_key_entry(provider)
 
         ctk.CTkLabel(self, text=_("settings.translation"), font=("", 14, "bold")).grid(
@@ -1927,7 +1932,7 @@ class SettingsDialog(ctk.CTkToplevel):
         self.model_combo = ctk.CTkComboBox(
             self, values=list(provider.models), width=300)
         self.model_combo.set(self._models.get(provider.id, provider.default_model))
-        self.model_combo.grid(row=7, column=1, sticky="w", **base_pad)
+        self.model_combo.grid(row=7, column=1, sticky="ew", **base_pad)
 
         # ── Language ──
         ctk.CTkLabel(self, text=_("settings.lang_section"), font=("", 14, "bold")).grid(
@@ -1958,6 +1963,8 @@ class SettingsDialog(ctk.CTkToplevel):
         # version indicator
         ctk.CTkLabel(self, text=f"v{APP_VERSION}", font=("", 10), text_color="#888888").grid(
             row=11, column=0, columnspan=2, pady=(2, 10))
+
+        self._fit_window()
 
     def save(self) -> None:
         env_path = APP_ENV_PATH
