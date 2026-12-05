@@ -72,24 +72,30 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Create GitHub release when the version tag exists
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Show release files
+        run: find artifacts -type f -printf '%p %s bytes\n'
+      - name: Resolve version tag
+        id: version
         shell: bash
         run: |
           set -euo pipefail
           VERSION=$(python3 -c "import sys; sys.path.insert(0, 'package/src'); import tg_translate; print(tg_translate.APP_VERSION)")
           TAG="tg-chat-translate-sum-$VERSION"
-          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "No tag $TAG; skipping release"
-            exit 0
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists"
-            exit 0
-          fi
-          mapfile -t FILES < <(find artifacts -type f)
-          gh release create "$TAG" "${FILES[@]}" \
-            --verify-tag \
-            --title "$TAG" \
-            --notes "added openrouter and opencode providers, bug fixes, speed optimization"
+      - name: Create GitHub release
+        if: steps.version.outputs.exists == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          body: "added openrouter and opencode providers, bug fixes, speed optimization"
+          files: artifacts/**/*
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          draft: false
+          prerelease: false
