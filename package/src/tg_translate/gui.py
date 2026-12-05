@@ -642,10 +642,30 @@ class App(ctk.CTk):
         self.tab_translate = self.tab_view.add(_("tab.translate"))
         self.tab_summary = self.tab_view.add(_("tab.summary"))
 
+        self._built_tabs: set[str] = set()
         self._build_chats_tab()
-        self._build_translate_tab()
-        self._build_summary_tab()
+        self._built_tabs.add("chats")
         self._fix_tabview_race()
+        self._hook_tab_build()
+
+    def _ensure_tab_built(self, name: str) -> None:
+        """Build a heavy tab only when it is first opened."""
+        if name == _("tab.translate") and "translate" not in self._built_tabs:
+            self._build_translate_tab()
+            self._built_tabs.add("translate")
+        elif name == _("tab.summary") and "summary" not in self._built_tabs:
+            self._build_summary_tab()
+            self._built_tabs.add("summary")
+
+    def _hook_tab_build(self) -> None:
+        """Build lazily-created tabs when the user clicks their tab button."""
+        original = self.tab_view._segmented_button_callback
+
+        def _on_tab(name):
+            original(name)
+            self._ensure_tab_built(name)
+
+        self.tab_view._segmented_button.configure(command=_on_tab)
 
     def _fix_tabview_race(self) -> None:
         """Keep the active tab visible when tabs are switched quickly.
@@ -1025,6 +1045,7 @@ class App(ctk.CTk):
             )
             return
         self._current_chat = chat
+        self._ensure_tab_built(_("tab.translate"))
         self.tab_view.set(_("tab.translate"))
         status = _("translate.status_unread", count=chat.unread_count) if only_unread else _("translate.status_msgs", count=msg_count)
         self.translate_header.configure(text=_("translate.header_title", chat=chat.name, status=status))
@@ -1136,6 +1157,7 @@ class App(ctk.CTk):
 
     def _do_summary(self, chat, msg_count, only_unread=True) -> None:
         self._current_chat = chat
+        self._ensure_tab_built(_("tab.summary"))
         self.tab_view.set(_("tab.summary"))
         self.summary_text.configure(state="normal")
         self.summary_text.delete("1.0", "end")
