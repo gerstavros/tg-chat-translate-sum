@@ -1608,7 +1608,7 @@ class App(ctk.CTk):
     def _on_marked_read(self) -> None:
         self.footer_label.configure(text=_("translate.mark_read_ok"))
         self.mark_read_btn.configure(state="disabled")
-        self.after(500, self.load_chats)
+        self.after(500, lambda: self.load_chats(background=True))
 
     def summary_mark_read(self) -> None:
         """Mark the summarized chat as read without blocking the Tk thread."""
@@ -1631,7 +1631,7 @@ class App(ctk.CTk):
     def _on_summary_marked_read(self) -> None:
         self.footer_label.configure(text=_("translate.mark_read_ok"))
         self.summary_mark_read_btn.configure(state="disabled")
-        self.after(500, self.load_chats)
+        self.after(500, lambda: self.load_chats(background=True))
 
     def _on_summary_mark_read_error(self, error: str) -> None:
         self.summary_mark_read_btn.configure(state="normal")
