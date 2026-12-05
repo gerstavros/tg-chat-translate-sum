@@ -2,6 +2,7 @@
   "app.title": "Chat Translate & Sum for Telegram",
   "app.status_chats": "{count} συνομιλίες · {unread} αδιάβαστα",
   "app.loading": "⏳ Φόρτωση...",
+  "app.refreshing": "Εμφάνιση αποθηκευμένων συνομιλιών — ανανέωση...",
   "app.loaded": "Φορτώθηκε",
   "tab.chats": "Συνομιλίες",
   "tab.translate": "Μετάφραση",

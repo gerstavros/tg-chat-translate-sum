@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -48,6 +49,7 @@ _load_env()
 
 SESSION_PATH = Path.home() / ".chat-translate-sum" / "session.session"
 WINDOW_STATE_PATH = Path.home() / ".chat-translate-sum" / "window_state.json"
+CHATS_CACHE_PATH = Path.home() / ".chat-translate-sum" / "chats_cache.json"
 _GEOMETRY_RE = re.compile(r"^\d+x\d+(\+-?\d+\+-?\d+)?$")
 
 
@@ -126,6 +128,63 @@ class ChatInfo:
     @property
     def kind_icon(self) -> str:
         return "chat" if self.is_user else "group" if self.is_group else "channel"
+
+    def to_dict(self) -> dict:
+        """Serialise for the local chat-list cache."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "username": self.username,
+            "unread_count": self.unread_count,
+            "is_user": self.is_user,
+            "is_group": self.is_group,
+            "is_channel": self.is_channel,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "ChatInfo":
+        """Rebuild a ChatInfo from the local chat-list cache."""
+        chat = cls.__new__(cls)
+        chat.id = int(data["id"])
+        chat.name = str(data.get("name") or "(no name)")
+        chat.username = str(data.get("username") or "")
+        chat.unread_count = int(data.get("unread_count") or 0)
+        chat.has_unread = chat.unread_count > 0
+        chat.is_user = bool(data.get("is_user"))
+        chat.is_group = bool(data.get("is_group"))
+        chat.is_channel = bool(data.get("is_channel"))
+        return chat
+
+
+def load_chats_cache() -> list[ChatInfo]:
+    """Load the last known chat list, ignoring a missing/corrupt cache."""
+    try:
+        data = json.loads(CHATS_CACHE_PATH.read_text(encoding="utf-8"))
+        entries = data.get("chats") if isinstance(data, dict) else data
+        if not isinstance(entries, list):
+            return []
+        return [ChatInfo.from_dict(item) for item in entries if isinstance(item, dict)]
+    except Exception:
+        return []
+
+
+def save_chats_cache(chats: list[ChatInfo]) -> None:
+    """Persist the chat list so startup can show it before Telegram responds."""
+    try:
+        APP_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "saved_at": int(time.time()),
+            "chats": [chat.to_dict() for chat in chats],
+        }
+        tmp = CHATS_CACHE_PATH.with_name(CHATS_CACHE_PATH.name + ".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, CHATS_CACHE_PATH)
+        try:
+            os.chmod(CHATS_CACHE_PATH, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
 
 
 class MessageInfo:
@@ -831,7 +890,6 @@ def mark_read_sync(chat: ChatInfo, last_msg_id: int) -> None:
 
 
 import tempfile
-import time
 from pathlib import Path
 
 _VIDEO_TEMP = Path(tempfile.gettempdir()) / "tg-translate-videos"

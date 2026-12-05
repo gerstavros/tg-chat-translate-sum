@@ -2,6 +2,7 @@
   "app.title": "Chat Translate & Sum for Telegram",
   "app.status_chats": "{count} chats · {unread} unread",
   "app.loading": "Loading...",
+  "app.refreshing": "Showing saved chats — refreshing...",
   "app.loaded": "Loaded",
   "tab.chats": "Chats",
   "tab.translate": "Translate",

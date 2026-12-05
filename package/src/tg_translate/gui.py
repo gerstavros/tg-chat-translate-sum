@@ -48,7 +48,9 @@ from .backend import (
     is_authorized_sync,
     list_chats_sync,
     load_appearance,
+    load_chats_cache,
     load_window_geometry,
+    save_chats_cache,
     mark_read_sync,
     save_appearance,
     save_window_geometry,
@@ -583,7 +585,14 @@ class App(ctk.CTk):
         if lang:
             self._rebuild_ui()
 
-        self.after(100, self.load_chats)
+        cached_chats = load_chats_cache()
+        if cached_chats:
+            self.chats = cached_chats
+            self._all_chats = cached_chats
+            self._populate_chat_tree()
+            self.footer_label.configure(text=_("app.refreshing"))
+
+        self.after(100, lambda: self.load_chats(background=bool(cached_chats)))
 
     # ── Header ───────────────────────────────────────────────────────
 
@@ -1378,13 +1387,18 @@ class App(ctk.CTk):
         for child in right_bubble.winfo_children():
             child.destroy()
         self._fill_right_bubble(right_bubble, _theme_colors()["bubble_bg"], translation, photo_bytes, msg_id=minfo.id)
-    def load_chats(self) -> None:
-        self.status_label.configure(text=_("app.loading"))
-        self.footer_label.configure(text=_("app.loading"))
+    def load_chats(self, background: bool = False) -> None:
+        if background:
+            self.footer_label.configure(text=_("app.refreshing"))
+        else:
+            self.status_label.configure(text=_("app.loading"))
+            self.footer_label.configure(text=_("app.loading"))
+        self._background_refresh = background
 
         def _work():
             try:
                 chats = list_chats_sync(only_unread=False)
+                save_chats_cache(chats)
                 self.after(0, self._on_chats_loaded, chats, None)
             except Exception as e:
                 self.after(0, self._on_chats_loaded, None, e)
@@ -1392,8 +1406,13 @@ class App(ctk.CTk):
         threading.Thread(target=_work, daemon=True).start()
 
     def _on_chats_loaded(self, chats, error):
+        background = getattr(self, "_background_refresh", False)
+        self._background_refresh = False
         if error:
             if self._handle_startup_error(error):
+                return
+            if background and self.chats:
+                self.footer_label.configure(text=str(error), image=get("error", size=14), compound="left")
                 return
             _ctk_dialog(_("error.dialog_title"), str(error), parent=self)
             self.footer_label.configure(text=str(error), image=get("error", size=14), compound="left")
@@ -1756,6 +1775,7 @@ class App(ctk.CTk):
         """Rebuild main window after language change — destroy & recreate all."""
         # Save current chat selection
         saved_chat = self._current_chat
+        saved_selected = self._selected_chat_id
         # Drop references to widgets that are about to be destroyed; otherwise
         # theme switching, retranslate or copy would touch dead Tcl windows.
         self._msg_frames.clear()
@@ -1769,10 +1789,11 @@ class App(ctk.CTk):
         self._build_header()
         self._build_tabs()
         self._build_footer()
-        # Restore chat selection
+        # Restore chat selection and repaint from the existing list/cache.
         self._current_chat = saved_chat
-        # Reload chat list
-        self.load_chats()
+        self._selected_chat_id = saved_selected
+        if self.chats:
+            self._populate_chat_tree()
 
     # ── Appearance (light / dark) ──────────────────────────────────────
 
