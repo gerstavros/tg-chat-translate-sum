@@ -623,6 +623,21 @@ class App(ctk.CTk):
         self._build_chats_tab()
         self._build_translate_tab()
         self._build_summary_tab()
+        self._fix_tabview_race()
+
+    def _fix_tabview_race(self) -> None:
+        """Keep the active tab visible when tabs are switched quickly.
+
+        CTkTabview.set() schedules _grid_forget_all_tabs() after 100 ms. An
+        older scheduled call can run after a newer tab was selected and hide
+        it, leaving a blank tab. Always exclude the current tab instead.
+        """
+        original = self.tab_view._grid_forget_all_tabs
+
+        def _grid_forget_all_tabs(exclude_name=None):
+            original(exclude_name=self.tab_view._current_name)
+
+        self.tab_view._grid_forget_all_tabs = _grid_forget_all_tabs
 
     # ── Chats tab ────────────────────────────────────────────────────
 
