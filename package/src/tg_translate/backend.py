@@ -857,6 +857,12 @@ async def download_video(client, msg) -> str | None:
     fname = f"{msg.id}_{int(time.time())}{ext}"
     path = str(_VIDEO_TEMP / fname)
     await client.download_media(msg, path)
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
     return path
 
 async def send_reaction(client, chat_id, msg_id, reaction):
