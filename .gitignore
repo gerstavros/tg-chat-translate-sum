@@ -25,6 +25,7 @@ build/
 *.deb
 *.rpm
 *.spec
+!packaging/linux/*.spec
 
 # Git
 *.orig
