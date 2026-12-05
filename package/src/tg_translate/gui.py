@@ -18,10 +18,8 @@ from tkinter import Canvas as TkCanvas, Frame as TkFrame, Menu as TkMenu, Text, 
 import customtkinter as ctk
 
 from .i18n import _, set_language, get_language, available_languages, language_name
-try:
-    import vlc
-except ImportError:
-    vlc = None
+
+vlc = None
 
 from .icons import get
 
@@ -44,7 +42,9 @@ from .backend import (
     MessageInfo,
     NotAuthorizedError,
     check_env,
+    close_telegram_service,
     download_video_sync,
+    fetch_messages_with_photos_sync,
     is_authorized_sync,
     list_chats_sync,
     load_appearance,
@@ -342,6 +342,19 @@ def _photo_from_bytes(data: bytes, max_width=320):
         return ctk.CTkImage(img, size=img.size)
     except Exception:
         return None
+
+
+def _load_vlc():
+    """Import python-vlc lazily so startup does not pay for libvlc."""
+    global vlc
+    if vlc is None:
+        try:
+            import vlc as module
+        except ImportError:
+            vlc = False
+        else:
+            vlc = module
+    return vlc or None
 
 
 def _vlc_plugin_path() -> str | None:
@@ -1023,34 +1036,11 @@ class App(ctk.CTk):
         self._set_retranslate_state("disabled")
 
         def _fetch_phase():
-            async def _fetch_only():
-                from .backend import create_telegram_client, fetch_unread_messages, fetch_last_messages
-                import io
-                client = await create_telegram_client()
-                try:
-                    max_limit = msg_count if msg_count else 1000
-                    if only_unread:
-                        msgs = await fetch_unread_messages(client, chat, max_limit)
-                    else:
-                        msgs = await fetch_last_messages(client, chat, max_limit)
-                    photo_map = {}
-                    for m in msgs:
-                        if m.photo:
-                            try:
-                                buf = io.BytesIO()
-                                await client.download_media(m, buf)
-                                buf.seek(0)
-                                photo_map[m.id] = buf.read()
-                            except Exception:
-                                photo_map[m.id] = None
-                    return msgs, photo_map
-                finally:
-                    await client.disconnect()
-
-            import asyncio
-            loop = asyncio.new_event_loop()
+            max_limit = msg_count if msg_count else 1000
             try:
-                raw_msgs, photo_map = loop.run_until_complete(_fetch_only())
+                raw_msgs, photo_map = fetch_messages_with_photos_sync(
+                    chat, max_limit, only_unread=only_unread
+                )
             except Exception as err:
                 self.after(0, lambda err=err: self._on_translate_error(err))
                 return
@@ -1445,6 +1435,8 @@ class App(ctk.CTk):
         """Open the QR/SMS login window; reload chats when login succeeds."""
         from .login_window import run_login_flow
 
+        # Release the session file before the login window opens its own client.
+        close_telegram_service()
         self.status_label.configure(text=_("login.title"))
         if run_login_flow(parent=self):
             self.load_chats()
@@ -1461,6 +1453,8 @@ class App(ctk.CTk):
             dialog = SettingsDialog(self)
             dialog.grab_set()
             self.wait_window(dialog)
+            # API credentials may have changed; reconnect with the new ones.
+            close_telegram_service()
             ok, _msg = check_env()
             if not ok:
                 _ctk_dialog(_("error.dialog_title"), _("error.env_missing"), parent=self)
@@ -1708,7 +1702,8 @@ class App(ctk.CTk):
         if not os.path.isfile(video_path) or os.path.getsize(video_path) == 0:
             _ctk_dialog(_("error.dialog_title"), _("video.download_failed"), parent=self)
             return
-        if vlc is None:
+        vlc_module = _load_vlc()
+        if vlc_module is None:
             if not _open_default_player(video_path):
                 _ctk_dialog(_("error.dialog_title"), _("video.player_not_found"), parent=self)
             return
@@ -1717,7 +1712,7 @@ class App(ctk.CTk):
         if plugin_path:
             os.environ["VLC_PLUGIN_PATH"] = plugin_path
 
-        instance = vlc.Instance("--no-video-title-show")
+        instance = vlc_module.Instance("--no-video-title-show")
         if instance is None:
             if not _open_default_player(video_path):
                 _ctk_dialog(_("error.dialog_title"), _("video.player_not_found"), parent=self)
@@ -2094,11 +2089,8 @@ def main() -> None:
     ok, msg = check_env()
     if not ok:
         print(_("main.env_hint", msg=msg))
-    elif not is_authorized_sync():
-        from .login_window import run_login_flow
-        if not run_login_flow():
-            return
 
+    # The App handles an unauthorized/missing session by opening login itself.
     app = App()
     app.run()
 

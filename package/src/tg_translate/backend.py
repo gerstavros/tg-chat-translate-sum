@@ -7,6 +7,7 @@ Backend module: Telegram client, translation, config loading.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import re
@@ -300,16 +301,11 @@ def is_authorized_sync() -> bool:
     if not os.environ.get("TG_API_ID") or not os.environ.get("TG_API_HASH"):
         return False
 
-    async def _run():
-        client = _make_client_unconnected()
-        await client.connect()
-        try:
-            return await client.is_user_authorized()
-        finally:
-            await client.disconnect()
+    async def _check(client):
+        return await client.is_user_authorized()
 
     try:
-        return _run_async(_run)
+        return bool(get_telegram_service().call(_check))
     except Exception:
         return False
 
@@ -450,6 +446,133 @@ async def fetch_last_messages(client, chat_info: ChatInfo, count=100) -> list:
     messages = await client.get_messages(chat, limit=count)
     messages.reverse()
     return messages
+
+
+# --- Persistent Telegram client ---
+
+
+class TelegramService:
+    """Keep one authorized Telethon client alive on a background event loop.
+
+    Every Telegram operation used to open/close its own client. Reusing one
+    client removes handshakes from refresh, translation, summaries, reactions
+    and video downloads.
+    """
+
+    def __init__(self) -> None:
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True)
+        self._thread.start()
+        self._client = None
+        self._lock = threading.RLock()
+        self._closed = False
+
+    def _run(self, coro):
+        if self._closed:
+            raise RuntimeError("Telegram service is closed")
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+
+    async def _drop_client(self) -> None:
+        if self._client is not None:
+            try:
+                await self._client.disconnect()
+            except Exception:
+                pass
+            self._client = None
+
+    async def _ensure_client(self):
+        if self._client is not None and self._client.is_connected():
+            return self._client
+        await self._drop_client()
+        self._client = await create_telegram_client()
+        return self._client
+
+    async def _call(self, coro_func, args, kwargs):
+        try:
+            client = await self._ensure_client()
+        except NotAuthorizedError:
+            await self._drop_client()
+            raise
+        try:
+            return await coro_func(client, *args, **kwargs)
+        except NotAuthorizedError:
+            await self._drop_client()
+            raise
+        except Exception:
+            if self._client is not None and not self._client.is_connected():
+                await self._drop_client()
+            raise
+
+    def call(self, coro_func, *args, **kwargs):
+        """Run coro_func(client, ...) on the shared client and wait for it."""
+        with self._lock:
+            return self._run(self._call(coro_func, args, kwargs))
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            try:
+                self._run(self._drop_client())
+            except Exception:
+                pass
+            self._closed = True
+            try:
+                self._loop.call_soon_threadsafe(self._loop.stop)
+            except Exception:
+                pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=2)
+
+
+_service: TelegramService | None = None
+_service_lock = threading.Lock()
+
+
+def get_telegram_service() -> TelegramService:
+    """Return the process-wide Telegram client service."""
+    global _service
+    with _service_lock:
+        if _service is None:
+            _service = TelegramService()
+        return _service
+
+
+def close_telegram_service() -> None:
+    """Disconnect the shared Telegram client and stop its event loop."""
+    global _service
+    with _service_lock:
+        service = _service
+        _service = None
+    if service is not None:
+        service.close()
+
+
+def fetch_messages_with_photos_sync(
+    chat: ChatInfo,
+    max_msgs: int,
+    only_unread: bool = True,
+) -> tuple[list, dict]:
+    """Fetch messages and inline photo bytes using the shared Telegram client."""
+    async def _fetch(client):
+        if only_unread:
+            msgs = await fetch_unread_messages(client, chat, max_msgs)
+        else:
+            msgs = await fetch_last_messages(client, chat, max_msgs)
+        photo_map = {}
+        for msg in msgs:
+            if not msg.photo:
+                continue
+            try:
+                buf = io.BytesIO()
+                await client.download_media(msg, buf)
+                buf.seek(0)
+                photo_map[msg.id] = buf.read()
+            except Exception:
+                photo_map[msg.id] = None
+        return msgs, photo_map
+
+    return get_telegram_service().call(_fetch)
 
 
 # --- Translation ---
@@ -761,66 +884,49 @@ def summarize_chat_sync(
 
     Returns (report_text, message_count). Empty report on no messages.
     """
-    async def _run():
-        client = await create_telegram_client()
-        try:
-            if only_unread:
-                msgs = await fetch_unread_messages(client, chat, max_msgs)
-            else:
-                msgs = await fetch_last_messages(client, chat, max_msgs)
-            if not msgs:
-                return "", 0
+    async def _fetch(client):
+        if only_unread:
+            return await fetch_unread_messages(client, chat, max_msgs)
+        return await fetch_last_messages(client, chat, max_msgs)
 
-            digests: list[str] = []
-            chunk: list[str] = []
-            chunk_chars = 0
-            total = len(msgs)
-            done = 0
-            for msg in msgs:
-                line = _message_line(msg, chat)
-                chunk.append(line)
-                chunk_chars += len(line) + 1
-                done += 1
-                if chunk_chars >= SUMMARY_BATCH_CHARS:
-                    digests.append(_summarize_chunk(
-                        chunk, api_key, model, phase="map", msg_count=total,
-                        base_url=base_url, headers=headers,
-                    ))
-                    chunk, chunk_chars = [], 0
-                    if progress_callback:
-                        progress_callback(done, total)
-            if chunk:
-                digests.append(_summarize_chunk(
-                    chunk, api_key, model, phase="map", msg_count=total,
-                    base_url=base_url, headers=headers,
-                ))
-            if progress_callback:
-                progress_callback(total, total)
+    msgs = get_telegram_service().call(_fetch)
+    if not msgs:
+        return "", 0
 
-            if len(digests) == 1:
-                return digests[0], total
-
-            merged = _summarize_chunk(
-                digests, api_key, model, phase="reduce", msg_count=total,
+    digests: list[str] = []
+    chunk: list[str] = []
+    chunk_chars = 0
+    total = len(msgs)
+    done = 0
+    for msg in msgs:
+        line = _message_line(msg, chat)
+        chunk.append(line)
+        chunk_chars += len(line) + 1
+        done += 1
+        if chunk_chars >= SUMMARY_BATCH_CHARS:
+            digests.append(_summarize_chunk(
+                chunk, api_key, model, phase="map", msg_count=total,
                 base_url=base_url, headers=headers,
-            )
-            return merged, total
-        finally:
-            await client.disconnect()
+            ))
+            chunk, chunk_chars = [], 0
+            if progress_callback:
+                progress_callback(done, total)
+    if chunk:
+        digests.append(_summarize_chunk(
+            chunk, api_key, model, phase="map", msg_count=total,
+            base_url=base_url, headers=headers,
+        ))
+    if progress_callback:
+        progress_callback(total, total)
 
-    return _run_async(_run)
+    if len(digests) == 1:
+        return digests[0], total
 
-
-# --- Async runner (for sync contexts) ---
-
-
-def _run_async(coro_func, *args, **kwargs):
-    """Run an async function in a new event loop."""
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(coro_func(*args, **kwargs))
-    finally:
-        loop.close()
+    merged = _summarize_chunk(
+        digests, api_key, model, phase="reduce", msg_count=total,
+        base_url=base_url, headers=headers,
+    )
+    return merged, total
 
 
 def list_chats_sync(only_unread=True) -> list[ChatInfo]:
@@ -828,14 +934,7 @@ def list_chats_sync(only_unread=True) -> list[ChatInfo]:
 
     If only_unread=False, all dialogs are returned (including fully read ones).
     """
-    async def _run():
-        client = await create_telegram_client()
-        try:
-            return await get_unread_chats(client, only_unread=only_unread)
-        finally:
-            await client.disconnect()
-
-    return _run_async(_run)
+    return get_telegram_service().call(get_unread_chats, only_unread=only_unread)
 
 
 def translate_chat_sync(
@@ -854,38 +953,26 @@ def translate_chat_sync(
     If only_unread=False, translate last X messages regardless of read status.
     Returns (messages, est_cost).
     """
-    async def _run():
-        client = await create_telegram_client()
-        try:
-            if only_unread:
-                msgs = await fetch_unread_messages(client, chat, max_msgs)
-            else:
-                msgs = await fetch_last_messages(client, chat, max_msgs)
-            if not msgs:
-                return [], 0.0
-            results = translate_messages(
-                msgs, api_key, model, progress_callback,
-                base_url=base_url, headers=headers,
-            )
-            total_chars = sum(len(m.text or "") for m in msgs)
-            est_cost = (total_chars / 4 / 1000) * 0.00015
-            return results, est_cost
-        finally:
-            await client.disconnect()
+    async def _fetch(client):
+        if only_unread:
+            return await fetch_unread_messages(client, chat, max_msgs)
+        return await fetch_last_messages(client, chat, max_msgs)
 
-    return _run_async(_run)
+    msgs = get_telegram_service().call(_fetch)
+    if not msgs:
+        return [], 0.0
+    results = translate_messages(
+        msgs, api_key, model, progress_callback,
+        base_url=base_url, headers=headers,
+    )
+    total_chars = sum(len(m.text or "") for m in msgs)
+    est_cost = (total_chars / 4 / 1000) * 0.00015
+    return results, est_cost
 
 
 def mark_read_sync(chat: ChatInfo, last_msg_id: int) -> None:
     """Sync wrapper: mark messages as read."""
-    async def _run():
-        client = await create_telegram_client()
-        try:
-            await mark_as_read(client, chat.id, last_msg_id)
-        finally:
-            await client.disconnect()
-
-    _run_async(_run)
+    get_telegram_service().call(mark_as_read, chat.id, last_msg_id)
 
 
 
@@ -941,32 +1028,12 @@ async def send_reaction(client, chat_id, msg_id, reaction):
     await client(SendReactionRequest(peer=chat_id, msg_id=msg_id, reaction=[ReactionEmoji(emoticon=reaction)]))
 
 def download_video_sync(msg) -> str | None:
-    loop = asyncio.new_event_loop()
-    try:
-        return loop.run_until_complete(_dv_async(msg))
-    finally:
-        loop.close()
-
-async def _dv_async(msg):
-    client = await create_telegram_client()
-    try:
-        return await download_video(client, msg)
-    finally:
-        await client.disconnect()
+    return get_telegram_service().call(download_video, msg)
 
 def send_reaction_sync(chat_id, msg_id, reaction):
-    loop = asyncio.new_event_loop()
-    try:
-        loop.run_until_complete(_sr_async(chat_id, msg_id, reaction))
-    finally:
-        loop.close()
+    get_telegram_service().call(send_reaction, chat_id, msg_id, reaction)
 
-async def _sr_async(chat_id, msg_id, reaction):
-    client = await create_telegram_client()
-    try:
-        await send_reaction(client, chat_id, msg_id, reaction)
-    finally:
-        await client.disconnect()
+
 def check_env() -> tuple[bool, str]:
     """Check if required environment variables are set. Returns (is_ok, message)."""
     missing = []
