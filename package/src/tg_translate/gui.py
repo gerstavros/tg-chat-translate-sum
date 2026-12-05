@@ -8,10 +8,12 @@ import io
 import sys
 import os
 import re
+import shutil
+import subprocess
 import threading
 import webbrowser
 from pathlib import Path
-from tkinter import Frame as TkFrame, Menu as TkMenu, Text
+from tkinter import Canvas as TkCanvas, Frame as TkFrame, Menu as TkMenu, Text
 
 import customtkinter as ctk
 
@@ -90,6 +92,69 @@ def _ctk_dialog(title, message, parent=None):
     ctk.CTkButton(dlg, text=_("dialog.ok"), width=80, command=dlg.destroy).pack(pady=10)
     if parent:
         parent.wait_window(dlg)
+
+
+class _LoadingSpinner(ctk.CTkToplevel):
+    """Small non-blocking window with a rotating arc while video downloads."""
+
+    def __init__(self, parent, message: str) -> None:
+        super().__init__(parent)
+        self.title(_("video.viewer_title"))
+        self.geometry("260x130")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.cancelled = False
+        self._angle = 0
+        self._after_id = None
+
+        try:
+            x = parent.winfo_rootx() + parent.winfo_width() // 2 - 130
+            y = parent.winfo_rooty() + parent.winfo_height() // 2 - 65
+            self.geometry(f"+{x}+{y}")
+        except Exception:
+            pass
+
+        bg = _theme_colors()["bubble_bg"]
+        self.canvas = TkCanvas(self, width=48, height=48, bg=bg, highlightthickness=0)
+        self.canvas.pack(pady=(16, 4))
+        ctk.CTkLabel(self, text=message, font=("", 12)).pack(pady=(0, 12))
+
+        self.protocol("WM_DELETE_WINDOW", self._cancel)
+        self._animate()
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+
+    def _animate(self) -> None:
+        try:
+            self.canvas.delete("all")
+            self.canvas.create_arc(
+                5, 5, 43, 43,
+                start=self._angle, extent=270,
+                style="arc", width=4, outline="#3B90D0",
+            )
+            self._angle = (self._angle + 30) % 360
+            self._after_id = self.after(80, self._animate)
+        except Exception:
+            pass
+
+    def _cancel(self) -> None:
+        self.cancelled = True
+        self.close()
+
+    def close(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
 
 
 def _theme_colors() -> dict[str, str]:
@@ -293,6 +358,36 @@ def _vlc_plugin_path() -> str | None:
         if path.is_dir():
             return str(path)
     return None
+
+
+def _open_default_player(path: str) -> bool:
+    """Open a downloaded video with the OS default player."""
+    try:
+        if sys.platform.startswith("linux"):
+            for opener, args in (("xdg-open", [path]), ("gio", ["open", path])):
+                exe = shutil.which(opener)
+                if exe:
+                    subprocess.Popen(
+                        [exe, *args],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    return True
+        elif sys.platform == "win32":
+            getattr(os, "startfile")(path)
+            return True
+        elif sys.platform == "darwin":
+            subprocess.Popen(
+                ["open", path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return True
+    except Exception:
+        pass
+    return False
 
 
 # ── Context menu ────────────────────────────────────────────────────────
@@ -1483,31 +1578,44 @@ class App(ctk.CTk):
     # ── Video player ──────────────────────────────────────────────────
 
     def _play_video_file(self, msg_id: int) -> None:
-        """Download and play a video from a message in a new VLC window."""
+        """Download a video (with a spinner) and open it in VLC or the default player."""
         raw = self._raw_msg_map.get(msg_id)
         if not raw:
             _ctk_dialog(_("error.dialog_title"), _("video.msg_not_found"), parent=self)
             return
 
+        loading = _LoadingSpinner(self, _("video.downloading"))
+
+        def _finish(path: str | None, error: str | None = None) -> None:
+            if loading.cancelled:
+                return
+            loading.close()
+            if error is not None:
+                _ctk_dialog(_("error.dialog_title"), error, parent=self)
+            elif path:
+                self._show_vlc_viewer(path)
+            else:
+                _ctk_dialog(_("error.dialog_title"), _("video.download_failed"), parent=self)
+
         def _work():
             try:
                 path = download_video_sync(raw)
-                if path:
-                    self.after(0, lambda: self._show_vlc_viewer(path))
-                else:
-                    self.after(0, lambda: _ctk_dialog(_("error.dialog_title"), _("video.download_failed"), parent=self))
             except Exception as e:
-                self.after(0, lambda: _ctk_dialog(_("error.dialog_title"), str(e), parent=self))
+                err = str(e)
+                self.after(0, lambda: _finish(None, err))
+                return
+            self.after(0, lambda: _finish(path))
 
         threading.Thread(target=_work, daemon=True).start()
 
     def _show_vlc_viewer(self, video_path: str) -> None:
-        """Open a popup window with embedded VLC video player."""
-        if vlc is None:
-            _ctk_dialog(_("error.dialog_title"), _("video.vlc_not_found"), parent=self)
-            return
+        """Open an embedded VLC player, falling back to the OS default player."""
         if not os.path.isfile(video_path) or os.path.getsize(video_path) == 0:
             _ctk_dialog(_("error.dialog_title"), _("video.download_failed"), parent=self)
+            return
+        if vlc is None:
+            if not _open_default_player(video_path):
+                _ctk_dialog(_("error.dialog_title"), _("video.player_not_found"), parent=self)
             return
 
         plugin_path = _vlc_plugin_path()
@@ -1516,7 +1624,8 @@ class App(ctk.CTk):
 
         instance = vlc.Instance("--no-video-title-show")
         if instance is None:
-            _ctk_dialog(_("error.dialog_title"), _("video.vlc_init_failed"), parent=self)
+            if not _open_default_player(video_path):
+                _ctk_dialog(_("error.dialog_title"), _("video.player_not_found"), parent=self)
             return
 
         top = ctk.CTkToplevel(self)
