@@ -1,0 +1,95 @@
+name: Build packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["tg-chat-translate-sum-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tk tk-dev python3-tk rpm
+      - name: Install Python dependencies
+        run: uv sync --project package --frozen
+      - name: Build standalone binary
+        run: package/.venv/bin/python build.py
+      - name: Build Linux packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(package/.venv/bin/python -c "import sys; sys.path.insert(0, 'package/src'); import tg_translate; print(tg_translate.APP_VERSION)")
+          chmod +x packaging/linux/build_deb.sh packaging/linux/build_rpm.sh
+          packaging/linux/build_deb.sh dist/tg-translate-sum "$VERSION" dist/release
+          packaging/linux/build_rpm.sh dist/tg-translate-sum "$VERSION" dist/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/tg-translate-sum
+            dist/release/*.deb
+            dist/release/*.rpm
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Python dependencies
+        shell: bash
+        run: uv sync --project package --frozen
+      - name: Build Windows executable
+        shell: bash
+        run: package/.venv/Scripts/python.exe build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/tg-translate-sum.exe
+
+  release:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub release when the version tag exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import sys; sys.path.insert(0, 'package/src'); import tg_translate; print(tg_translate.APP_VERSION)")
+          TAG="tg-chat-translate-sum-$VERSION"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "No tag $TAG; skipping release"
+            exit 0
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists"
+            exit 0
+          fi
+          mapfile -t FILES < <(find artifacts -type f)
+          gh release create "$TAG" "${FILES[@]}" \
+            --verify-tag \
+            --title "$TAG" \
+            --notes "added openrouter and opencode providers, bug fixes, speed optimization"
