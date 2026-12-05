@@ -26,20 +26,6 @@ def build():
         print(f"ERROR: theme dir not found: {theme_dir}")
         sys.exit(1)
 
-    # libvlc is bundled by PyInstaller, but its plugins are loaded at runtime
-    # from a directory relative to libvlccore. Without these plugins libvlc_new()
-    # fails and the video window opens without ever playing.
-    vlc_plugins_dir = None
-    if sys.platform.startswith("linux"):
-        for candidate in (
-            "/usr/lib/vlc/plugins",
-            "/usr/lib64/vlc/plugins",
-            "/usr/local/lib/vlc/plugins",
-        ):
-            if os.path.isdir(candidate):
-                vlc_plugins_dir = candidate
-                break
-
     cmd = [
         sys.executable or "python3", "-m", "PyInstaller",
         "--name", "tg-translate-sum",
@@ -57,8 +43,6 @@ def build():
         # Assets
         "--add-data", f"{theme_dir}{os.pathsep}tg_translate/assets",
         "--add-data", f"{locale_dir}{os.pathsep}tg_translate/locales",
-        # VLC plugins (Linux only)
-        *(["--add-data", f"{vlc_plugins_dir}{os.pathsep}vlc/plugins"] if vlc_plugins_dir else []),
         # Telethon etc
         "--hidden-import", "telethon",
         "--hidden-import", "cryptg",
@@ -90,7 +74,6 @@ def build():
     print(f"Entry point: {entry}")
     print(f"Output dir: {OUTPUT_DIR}")
     print(f"Asset dirs: {theme_dir}, {locale_dir}")
-    print(f"VLC plugins: {vlc_plugins_dir or 'not found (video playback may fail)'}")
     print("=" * 60)
 
     result = subprocess.run(cmd)
