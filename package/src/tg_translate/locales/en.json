@@ -33,7 +33,7 @@
   "translate.filter_unread": "Unread only",
   "translate.filter_last": "Last",
   "summary.placeholder": "Select a chat and press «📖 Summary» to see the summary here.",
-  "summary.hint": "The summary is generated with AI (OpenAI).",
+  "summary.hint": "The summary is generated with AI.",
   "summary.running": "Creating summary for {chat}...",
   "summary.done": "Summary ready",
   "summary.empty": "Empty summary",

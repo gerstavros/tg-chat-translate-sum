@@ -33,7 +33,7 @@
   "translate.filter_unread": "Μόνο αδιάβαστα",
   "translate.filter_last": "Τελευταία",
   "summary.placeholder": "Επέλεξε μια συνομιλία και πάτα «📖 Περίληψη» για να δεις τη σύνοψη εδώ.",
-  "summary.hint": "Η περίληψη παράγεται με τεχνητή νοημοσύνη (OpenAI).",
+  "summary.hint": "Η περίληψη παράγεται με τεχνητή νοημοσύνη.",
   "summary.running": "Δημιουργία περίληψης για {chat}...",
   "summary.done": "Περίληψη έτοιμη",
   "summary.empty": "Κενή περίληψη",
