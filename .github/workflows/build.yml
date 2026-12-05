@@ -123,7 +123,7 @@ jobs:
             echo "release_exists=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Publish GitHub release
-        if: steps.version.outputs.exists == 'true' && steps.version.outputs.release_exists == 'false'
+        if: steps.version.outputs.exists == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -131,7 +131,11 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.version.outputs.tag }}"
           mapfile -t FILES < <(find artifacts -type f)
-          gh release create "$TAG" "${FILES[@]}" \
-            --verify-tag \
-            --title "$TAG" \
-            --notes "added openrouter and opencode providers, bug fixes, speed optimization"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --verify-tag \
+              --title "$TAG" \
+              --notes "added openrouter and opencode providers, bug fixes, speed optimization"
+          fi
