@@ -13,7 +13,7 @@ import subprocess
 import threading
 import webbrowser
 from pathlib import Path
-from tkinter import Canvas as TkCanvas, Frame as TkFrame, Menu as TkMenu, Text
+from tkinter import Canvas as TkCanvas, Frame as TkFrame, Menu as TkMenu, Text, ttk
 
 import customtkinter as ctk
 
@@ -650,11 +650,37 @@ class App(ctk.CTk):
         self.chat_search_entry.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 8))
         self.chat_search_entry.bind("<KeyRelease>", self._filter_chats)
 
-        self.chat_scroll = ctk.CTkScrollableFrame(self.tab_chats)
-        self.chat_scroll.grid(row=1, column=0, sticky="nsew")
-        self.chat_scroll.grid_columnconfigure(0, weight=1)
+        list_frame = ctk.CTkFrame(self.tab_chats, fg_color="transparent")
+        list_frame.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 4))
+        list_frame.grid_columnconfigure(0, weight=1)
+        list_frame.grid_rowconfigure(0, weight=1)
+
+        self.chat_tree = ttk.Treeview(
+            list_frame,
+            columns=("kind", "name", "username", "unread"),
+            show="headings",
+            selectmode="browse",
+            style="Chats.Treeview",
+        )
+        self.chat_tree.heading("kind", text="")
+        self.chat_tree.heading("name", text=_("chats.column.name"))
+        self.chat_tree.heading("username", text=_("chats.column.username"))
+        self.chat_tree.heading("unread", text=_("chats.column.unread"))
+        self.chat_tree.column("kind", width=44, minwidth=36, stretch=False, anchor="center")
+        self.chat_tree.column("name", width=280, minwidth=140, stretch=True, anchor="w")
+        self.chat_tree.column("username", width=170, minwidth=90, stretch=False, anchor="w")
+        self.chat_tree.column("unread", width=72, minwidth=48, stretch=False, anchor="e")
+        self.chat_tree.grid(row=0, column=0, sticky="nsew")
+
+        self.chat_scrollbar = ctk.CTkScrollbar(list_frame, command=self.chat_tree.yview)
+        self.chat_scrollbar.grid(row=0, column=1, sticky="ns")
+        self.chat_tree.configure(yscrollcommand=self.chat_scrollbar.set)
+
+        self._chat_by_id: dict[int, ChatInfo] = {}
         self._selected_chat_id: int | None = None
-        self._chat_items: list[ctk.CTkFrame] = []  # track item frames
+        self.chat_tree.bind("<<TreeviewSelect>>", self._on_chat_tree_select)
+        self.chat_tree.bind("<Double-1>", self._on_chat_tree_double_click)
+        self._configure_chat_tree_style()
 
         btn_frame = ctk.CTkFrame(self.tab_chats, fg_color="transparent")
         btn_frame.grid(row=2, column=0, pady=(15, 5))
@@ -667,55 +693,97 @@ class App(ctk.CTk):
         ctk.CTkButton(btn_frame, text=_("chats.button.refresh"), image=get("refresh"),
                        command=self.load_chats).grid(row=0, column=2, padx=5)
 
-    def _populate_chat_tree(self) -> None:
-        # eraze old item frames
-        for item in self._chat_items:
-            item.destroy()
-        self._chat_items = []
+    def _configure_chat_tree_style(self) -> None:
+        c = _theme_colors()
+        style = ttk.Style(self)
+        try:
+            if "clam" in style.theme_names():
+                style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "Chats.Treeview",
+            background=c["bubble_bg"],
+            fieldbackground=c["bubble_bg"],
+            foreground=c["bubble_text"],
+            borderwidth=0,
+            relief="flat",
+            rowheight=28,
+            font=("TkDefaultFont", 12),
+        )
+        style.configure(
+            "Chats.Treeview.Heading",
+            background=c["bubble_border"],
+            foreground=c["bubble_text"],
+            relief="flat",
+            font=("TkDefaultFont", 11, "bold"),
+            padding=(4, 4),
+        )
+        style.map(
+            "Chats.Treeview",
+            background=[("selected", c["highlight_bg"])],
+            foreground=[("selected", "white")],
+        )
+        style.map("Chats.Treeview.Heading", background=[("active", c["bubble_border"])])
+        self.chat_tree.tag_configure(
+            "unread",
+            font=("TkDefaultFont", 12, "bold"),
+            foreground=c["highlight_bg"],
+        )
+
+    def _insert_chat_row(self, chat: ChatInfo) -> None:
+        uname = f"@{chat.username}" if chat.username else ""
+        kind = {"chat": "💬", "group": "👥", "channel": "📢"}.get(chat.kind_icon, "•")
+        tags = ("unread",) if chat.unread_count else ()
+        self.chat_tree.insert(
+            "",
+            "end",
+            iid=str(chat.id),
+            values=(kind, chat.name, uname, str(chat.unread_count) if chat.unread_count else ""),
+            tags=tags,
+        )
+
+    def _render_chat_rows(self) -> int:
+        query = self.chat_search_var.get().strip().lower()
         src = getattr(self, "_all_chats", self.chats)
-        col = _theme_colors()
+        selected = self._selected_chat_id
+        self._chat_by_id = {c.id: c for c in src}
+        children = self.chat_tree.get_children()
+        if children:
+            self.chat_tree.delete(*children)
+        shown = 0
         for c in src:
-            item = ctk.CTkFrame(self.chat_scroll, fg_color="transparent", height=30)
-            item.pack(fill="x", padx=4, pady=2)
-            item.grid_columnconfigure(1, weight=1)
-            # Column 0: type (chat, group or channel. loads icon from svg assets folder)
-            icon_img = get(c.kind_icon, 18)
-            icon = ctk.CTkLabel(item, text="", image=icon_img, width=30) if icon_img else ctk.CTkLabel(item, text=c.kind_icon[0].upper(), width=30)
-            icon.grid(row=0, column=0, padx=(6, 2), pady=2, sticky="w")
-            # Column 1: name
-            name = ctk.CTkLabel(item, text=c.name, font=("", 14), anchor="w")
-            name.grid(row=0, column=1, padx=2, pady=2, sticky="w")
-            # Column 2: username
-            uname_text = f"@{c.username}" if c.username else ""
-            uname = ctk.CTkLabel(item, text=uname_text, font=("", 12),
-                                 text_color=col["username_fg"], width=140)
-            uname._theme_role = "username"
-            uname.grid(row=0, column=2, padx=2, pady=2, sticky="w")
-            # Column 3: unread badge
-            badge_text = str(c.unread_count) if c.unread_count else ""
-            if badge_text:
-                badge = ctk.CTkLabel(item, text=badge_text, font=("", 13, "bold"), width=36,
-                                     fg_color=col["highlight_bg"],
-                                     text_color="white", corner_radius=10)
-                badge._theme_role = "badge"
-            else:
-                badge = ctk.CTkLabel(item, text="", width=36)
-            badge.grid(row=0, column=3, padx=(4, 6), pady=2, sticky="e")
-            # Click handle
-            def _on_click(e, cid=c.id):
-                self._select_chat(cid)
-                self.translate_selected()
-            def _on_select(e, cid=c.id):
-                self._select_chat(cid)
-            for w in (item, icon, name, uname, badge):
-                w.bind("<Button-1>", _on_select)
-            for w in (item, icon, name):
-                w.bind("<Double-Button-1>", _on_click)
-            item.cid = c.id
-            self._chat_items.append(item)
+            if query and query not in c.name.lower() and query not in c.username.lower():
+                continue
+            self._insert_chat_row(c)
+            shown += 1
+        if selected is not None and self.chat_tree.exists(str(selected)):
+            self._select_chat(selected)
+        return shown
+
+    def _populate_chat_tree(self) -> None:
+        self._render_chat_rows()
         total = sum(c.unread_count for c in self.chats)
         self.status_label.configure(text=_("app.status_chats", count=len(self.chats), unread=total))
         self.footer_label.configure(text=_("app.loaded"))
+
+    def _on_chat_tree_select(self, event=None) -> None:
+        selection = self.chat_tree.selection()
+        if selection:
+            try:
+                self._selected_chat_id = int(selection[0])
+            except ValueError:
+                self._selected_chat_id = None
+        else:
+            self._selected_chat_id = None
+
+    def _on_chat_tree_double_click(self, event=None) -> None:
+        if event is None:
+            return
+        item = self.chat_tree.identify_row(event.y)
+        if item:
+            self._select_chat(int(item))
+            self.translate_selected()
 
     # ── Translate tab (bubble layout) ────────────────────────────────
 
@@ -1110,27 +1178,17 @@ class App(ctk.CTk):
         threading.Thread(target=_run, daemon=True).start()
 
     def _select_chat(self, chat_id: int) -> None:
-        """Highlight a chat item and deselect others."""
-        sel_bg = _theme_colors()["highlight_bg"]
-        norm_bg = "transparent"
-        for item in self._chat_items:
-            if getattr(item, 'cid', None) == chat_id:
-                item.configure(fg_color=sel_bg)
-            else:
-                item.configure(fg_color=norm_bg)
+        """Select a chat in the tree and keep it scrolled into view."""
+        iid = str(chat_id)
+        if self.chat_tree.exists(iid):
+            self.chat_tree.selection_set(iid)
+            self.chat_tree.focus(iid)
+            self.chat_tree.see(iid)
         self._selected_chat_id = chat_id
 
     def _filter_chats(self, event=None) -> None:
         """Filter the chat list by search text."""
-        query = self.chat_search_var.get().lower()
-        src = getattr(self, "_all_chats", self.chats)
-        for item in self._chat_items:
-            cid = getattr(item, 'cid', None)
-            chat = next((c for c in src if c.id == cid), None)
-            if chat and (not query or query in chat.name.lower()):
-                item.pack(fill="x", padx=4, pady=2)
-            else:
-                item.pack_forget()
+        self._render_chat_rows()
 
     def _clear_bubbles(self) -> None:
         """Destroy all bubbles in both columns."""
@@ -1340,10 +1398,13 @@ class App(ctk.CTk):
             _ctk_dialog(_("error.dialog_title"), str(error), parent=self)
             self.footer_label.configure(text=str(error), image=get("error", size=14), compound="left")
             return
+        selected = self._selected_chat_id
         self.chats = chats or []
         self._all_chats = self.chats
-        self._selected_chat_id = None
+        self._selected_chat_id = selected
         self._populate_chat_tree()
+        if selected is not None and not self.chat_tree.exists(str(selected)):
+            self._selected_chat_id = None
 
     def _handle_startup_error(self, error) -> bool:
         """Open settings/login when the failure is a setup problem.
@@ -1737,14 +1798,9 @@ class App(ctk.CTk):
         if getattr(self, "theme_btn", None) is not None:
             self.theme_btn.configure(image=self._theme_icon())
 
-        # Chat list: username + unread badge colors, then the selection highlight.
-        for item in self._chat_items:
-            for child in item.winfo_children():
-                role = getattr(child, "_theme_role", None)
-                if role == "username":
-                    child.configure(text_color=c["username_fg"])
-                elif role == "badge":
-                    child.configure(fg_color=c["highlight_bg"])
+        # Chat list tree colors and unread tag.
+        if getattr(self, "chat_tree", None) is not None:
+            self._configure_chat_tree_style()
         if self._selected_chat_id is not None:
             self._select_chat(self._selected_chat_id)
 
