@@ -7,7 +7,7 @@ I made it in Python because of existing libraries (telethon, unread), and used T
 ## Features
 
 - 📡 View all your Telegram chats with unread counts
-- 🌐 Translate messages to your language using OpenAI API
+- 🌐 Translate messages to your language using OpenAI, Openrouter, Opencode providers
 - 📖 Create summaries using [unread](https://github.com/maxbolgarin/unread)
 - 🖼️ Inline photo display with click-to-view full size (needs improvement)
 - 🎬 Video playback via VLC (embedded player in new window)
@@ -18,7 +18,7 @@ I made it in Python because of existing libraries (telethon, unread), and used T
 ## Requirements
 
 - Telegram API credentials (api_id + api_hash) from [my.telegram.org](https://my.telegram.org)
-- OpenAI API key
+- AI Provider API key
 
 ## Quick Start
 
@@ -29,6 +29,4 @@ I made it in Python because of existing libraries (telethon, unread), and used T
 GPL-3.0-or-later. See [LICENSE](LICENSE) for the full text.
 
 This project uses:
-- [unread](https://github.com/maxbolgarin/unread) (Apache 2.0) for AI summaries
 - [Telethon](https://github.com/LonamiWebs/Telethon) (MIT) for Telegram API access
-- [OpenAI](https://openai.com/) for translation
