@@ -988,24 +988,35 @@ def _ensure_video_dir():
         if f.is_file() and now - f.stat().st_mtime > 259200:
             f.unlink()
 
+
+def _cached_video(msg_id: int) -> str | None:
+    """Return an already downloaded video for this message, if valid."""
+    try:
+        _ensure_video_dir()
+        for cached in sorted(
+            _VIDEO_TEMP.glob(f"{msg_id}_*"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        ):
+            try:
+                if cached.is_file() and cached.stat().st_size > 0:
+                    return str(cached)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return None
+
+
 async def download_video(client, msg) -> str | None:
     if not msg.video:
         return None
     size = getattr(msg.video, "size", 0) or 0
     if size > 50 * 1024 * 1024:
         return None
-    _ensure_video_dir()
-    # Reuse an earlier download of this same message instead of pulling it again.
-    for cached in sorted(
-        _VIDEO_TEMP.glob(f"{msg.id}_*"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    ):
-        try:
-            if cached.is_file() and cached.stat().st_size > 0:
-                return str(cached)
-        except OSError:
-            continue
+    cached = _cached_video(msg.id)
+    if cached:
+        return cached
 
     ext = ".mp4"
     if msg.video.mime_type:
@@ -1028,6 +1039,10 @@ async def send_reaction(client, chat_id, msg_id, reaction):
     await client(SendReactionRequest(peer=chat_id, msg_id=msg_id, reaction=[ReactionEmoji(emoticon=reaction)]))
 
 def download_video_sync(msg) -> str | None:
+    # Cached videos do not need a Telegram connection at all.
+    cached = _cached_video(getattr(msg, "id", 0))
+    if cached:
+        return cached
     return get_telegram_service().call(download_video, msg)
 
 def send_reaction_sync(chat_id, msg_id, reaction):
