@@ -2,6 +2,7 @@
 pkgname=tg-translate-sum-bin
 pkgver=0.2.6
 pkgrel=1
+options=(!debug)
 pkgdesc="Telegram chat translator and summarizer (prebuilt binary)"
 arch=('x86_64')
 url="https://github.com/gerstavros/tg-chat-translate-sum"

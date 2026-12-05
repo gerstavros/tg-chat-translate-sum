@@ -132,3 +132,14 @@ jobs:
               --title "$TAG" \
               --notes "added openrouter and opencode providers, bug fixes, speed optimization"
           fi
+      - name: Remove Arch debug package
+        if: steps.version.outputs.exists == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          for name in $(gh release view "$TAG" --json assets --jq '.assets[].name' | grep -- '-debug-' || true); do
+            gh release delete-asset "$TAG" "$name" --yes || true
+          done

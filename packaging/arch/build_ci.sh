@@ -21,5 +21,11 @@ mv "$WORK/PKGBUILD.ci" "$WORK/PKGBUILD"
     makepkg --noconfirm --nodeps
 )
 mkdir -p "$OUT"
-cp "$WORK"/*.pkg.tar.zst "$OUT/"
-echo "Created $(ls "$OUT"/*.pkg.tar.zst | tail -1)"
+shopt -s nullglob
+for pkg in "$WORK"/tg-translate-sum-bin-"$VERSION"-*.pkg.tar.zst; do
+    case "$pkg" in
+        *-debug-*) continue ;;
+    esac
+    cp "$pkg" "$OUT/"
+done
+echo "Created $(ls "$OUT"/tg-translate-sum-bin-"$VERSION"-*.pkg.tar.zst | tail -1)"

@@ -9,6 +9,7 @@ pkgbase = tg-translate-sum-bin
 	optdepends = vlc: embedded video playback
 	provides = tg-translate-sum
 	conflicts = tg-translate-sum
+	options = !debug
 	source = tg-translate-sum-0.2.6::https://github.com/gerstavros/tg-chat-translate-sum/releases/download/tg-chat-translate-sum-0.2.6/tg-translate-sum
 	source = tg-translate-sum.desktop
 	source = tg-translate-sum.png
