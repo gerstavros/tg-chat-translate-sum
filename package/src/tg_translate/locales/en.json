@@ -106,6 +106,7 @@
   "video.close": "Close",
   "video.download_failed": "Failed to download video",
   "video.vlc_not_found": "VLC is not installed.\nInstall: pip install python-vlc",
+  "video.vlc_init_failed": "VLC could not start.\nInstall VLC or check its plugins.",
   "video.msg_not_found": "Message not found.",
   "login.title": "Sign in to Telegram",
   "login.subtitle": "Authenticate to continue",

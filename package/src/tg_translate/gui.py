@@ -277,6 +277,24 @@ def _photo_from_bytes(data: bytes, max_width=320):
         return None
 
 
+def _vlc_plugin_path() -> str | None:
+    """Return the VLC plugins directory (bundled first, then system)."""
+    candidates: list[Path] = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "vlc" / "plugins")
+    if sys.platform.startswith("linux"):
+        candidates += [
+            Path("/usr/lib/vlc/plugins"),
+            Path("/usr/lib64/vlc/plugins"),
+            Path("/usr/local/lib/vlc/plugins"),
+        ]
+    for path in candidates:
+        if path.is_dir():
+            return str(path)
+    return None
+
+
 # ── Context menu ────────────────────────────────────────────────────────
 
 
@@ -1488,13 +1506,24 @@ class App(ctk.CTk):
         if vlc is None:
             _ctk_dialog(_("error.dialog_title"), _("video.vlc_not_found"), parent=self)
             return
+        if not os.path.isfile(video_path) or os.path.getsize(video_path) == 0:
+            _ctk_dialog(_("error.dialog_title"), _("video.download_failed"), parent=self)
+            return
+
+        plugin_path = _vlc_plugin_path()
+        if plugin_path:
+            os.environ["VLC_PLUGIN_PATH"] = plugin_path
+
+        instance = vlc.Instance("--no-video-title-show")
+        if instance is None:
+            _ctk_dialog(_("error.dialog_title"), _("video.vlc_init_failed"), parent=self)
+            return
 
         top = ctk.CTkToplevel(self)
         top.title(_("video.viewer_title"))
         top.geometry("800x600")
         top.minsize(400, 300)
 
-        instance = vlc.Instance("--no-video-title-show")
         player = instance.media_player_new()
         media = instance.media_new(video_path)
         player.set_media(media)

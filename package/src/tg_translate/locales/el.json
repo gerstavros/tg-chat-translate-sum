@@ -106,6 +106,7 @@
   "video.close": "Κλείσιμο",
   "video.download_failed": "Αποτυχία λήψης βίντεο",
   "video.vlc_not_found": "Το VLC δεν είναι εγκατεστημένο.\nΕγκατάσταση: pip install python-vlc",
+  "video.vlc_init_failed": "Το VLC δεν μπόρεσε να ξεκινήσει.\nΈλεγξε την εγκατάσταση ή τα plugins του VLC.",
   "video.msg_not_found": "Το μήνυμα δεν βρέθηκε.",
   "login.title": "Σύνδεση στο Telegram",
   "login.subtitle": "Ταυτοποιήσου για να συνεχίσεις",
