@@ -7,13 +7,18 @@ Backend module: Telegram client, translation, config loading.
 from __future__ import annotations
 
 import asyncio
+import base64
+import html as html_lib
 import io
 import json
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Callable
 
@@ -722,6 +727,34 @@ async def mark_as_read(client, chat_id: int, last_msg_id: int) -> None:
 
 SUMMARY_MODEL = os.environ.get("SUMMARY_MODEL", MODEL)
 SUMMARY_BATCH_CHARS = int(os.environ.get("SUMMARY_BATCH_CHARS", "6000"))
+SUMMARY_CONTEXT_DIR = Path(tempfile.gettempdir()) / "tg-translate-summary"
+SUMMARY_CONTEXT_PATH = SUMMARY_CONTEXT_DIR / "context.jsonl"
+try:
+    SUMMARY_AGENT_MAX_CHARS = int(os.environ.get("SUMMARY_AGENT_MAX_CHARS", "60000"))
+except ValueError:
+    SUMMARY_AGENT_MAX_CHARS = 60000
+SUMMARY_AGENT_WEB_SEARCH = os.environ.get("SUMMARY_AGENT_WEB_SEARCH", "1") != "0"
+
+WEB_SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "web_search",
+        "description": (
+            "Search the live web for current or recent information. Use it only "
+            "when the answer needs information not present in DATA."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Search query",
+                }
+            },
+            "required": ["query"],
+        },
+    },
+}
 
 
 def _message_link(chat: ChatInfo, msg_id: int) -> str:
@@ -787,6 +820,286 @@ def _message_line(msg, chat: ChatInfo) -> str:
     cite = f"[#{msg.id}]({link})" if link else f"#{msg.id}"
     author = f" {name}:" if name else ":"
     return f"[{time_str}] {author} {text}{reactions} {cite}"
+
+
+def clear_summary_context() -> None:
+    """Remove the temporary summary context file."""
+    try:
+        SUMMARY_CONTEXT_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def cleanup_summary_context(max_age: int = 86400) -> None:
+    """Remove stale summary context files left by crashed runs."""
+    try:
+        if not SUMMARY_CONTEXT_DIR.exists():
+            return
+        now = time.time()
+        for path in SUMMARY_CONTEXT_DIR.iterdir():
+            try:
+                if path.is_file() and now - path.stat().st_mtime > max_age:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
+def save_summary_context(chat: ChatInfo, messages: list) -> None:
+    """Persist exactly the messages that were used for a summary."""
+    try:
+        SUMMARY_CONTEXT_DIR.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(SUMMARY_CONTEXT_DIR, 0o700)
+        except OSError:
+            pass
+        tmp = SUMMARY_CONTEXT_PATH.with_name(SUMMARY_CONTEXT_PATH.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
+            for msg in messages:
+                sender = None
+                if msg.sender:
+                    sender = (
+                        getattr(msg.sender, "first_name", None)
+                        or getattr(msg.sender, "title", None)
+                        or getattr(msg.sender, "username", None)
+                    )
+                record = {
+                    "id": msg.id,
+                    "date": msg.date.isoformat() if msg.date else "",
+                    "sender": sender or "",
+                    "text": msg.text or "",
+                    "line": _message_line(msg, chat),
+                }
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        os.replace(tmp, SUMMARY_CONTEXT_PATH)
+        try:
+            os.chmod(SUMMARY_CONTEXT_PATH, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
+def load_summary_context() -> str:
+    """Return the message lines saved for the active summary."""
+    try:
+        lines = []
+        for raw in SUMMARY_CONTEXT_PATH.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            line = record.get("line")
+            if line:
+                lines.append(str(line))
+        return "\n".join(lines)
+    except OSError:
+        return ""
+
+
+def _decode_bing_url(url: str) -> str:
+    """Decode Bing's /ck/a redirect wrapper into the real result URL."""
+    url = html_lib.unescape(url)
+    if "bing.com/ck/a" not in url:
+        return url
+    query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+    encoded = query.get("u", [""])[0]
+    if not encoded.startswith("a1"):
+        return url
+    encoded = encoded[2:]
+    try:
+        padded = encoded + "=" * (-len(encoded) % 4)
+        return base64.urlsafe_b64decode(padded).decode("utf-8", "ignore")
+    except Exception:
+        return url
+
+
+def web_search(query: str, max_results: int = 5) -> str:
+    """Small dependency-free web search using Bing's HTML results."""
+    query = (query or "").strip()[:400]
+    if not query:
+        return "No search query provided."
+    try:
+        url = "https://www.bing.com/search?" + urllib.parse.urlencode({
+            "q": query,
+            "setlang": "en",
+        })
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/120 Safari/537.36"
+                ),
+                "Accept-Language": "en-US,en;q=0.8",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=12) as response:
+            page = response.read().decode("utf-8", "ignore")
+        results = []
+        for block in re.findall(r'<li class="b_algo".*?</li>', page, re.S):
+            anchor = re.search(
+                r'<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+                block, re.S,
+            )
+            if not anchor:
+                continue
+            title = html_lib.unescape(re.sub(r"<[^>]+>", "", anchor.group(2))).strip()
+            link = _decode_bing_url(anchor.group(1))
+            snippet_match = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+            snippet = ""
+            if snippet_match:
+                snippet = html_lib.unescape(
+                    re.sub(r"<[^>]+>", "", snippet_match.group(1))
+                ).strip()
+            results.append((title, link, snippet))
+            if len(results) >= max_results:
+                break
+        if not results:
+            return "No web results found."
+        return "\n\n".join(
+            f"{i}. {title}\n{link}\n{snippet}"
+            for i, (title, link, snippet) in enumerate(results, 1)
+        )
+    except Exception as exc:
+        return f"Web search failed: {exc}"
+
+
+def ask_summary_agent(
+    context_text: str,
+    history: list[dict],
+    question: str,
+    api_key: str,
+    model: str,
+    base_url: str | None = None,
+    headers: dict[str, str] | None = None,
+    max_chars: int | None = None,
+) -> str:
+    """Answer a question using only the saved summary context.
+
+    The history is trimmed first when the prompt approaches the configured
+    character budget. The source context is always kept in the prompt.
+    """
+    try:
+        budget = int(max_chars or SUMMARY_AGENT_MAX_CHARS)
+    except (TypeError, ValueError):
+        budget = SUMMARY_AGENT_MAX_CHARS
+
+    data = (context_text or "").strip()
+    data_budget = max(2000, budget - 4000)
+    if len(data) > data_budget:
+        data = data[:data_budget] + "\n[... context truncated for length ...]"
+
+    system = (
+        "You answer questions about a Telegram conversation. "
+        "Use the DATA below as the primary source. Do not invent facts and do "
+        "not infer things that are not supported by DATA or by web results. "
+        "If the answer is not in DATA, say clearly that it is not available in "
+        "the summarized messages. You may call the web_search tool only when "
+        "the question needs current/live information that DATA does not contain "
+        "(for example news, prices, today's events) or when the user explicitly "
+        "asks you to check the web. Do not use web search for facts already in "
+        "DATA. When web results are used, cite their URLs. When possible, cite "
+        "the message id/link shown in DATA. Answer in the language of the question.\n\n"
+        "DATA:\n"
+        f"{data}"
+    )
+
+    cleaned_history = [
+        {"role": item["role"], "content": item["content"]}
+        for item in history
+        if isinstance(item, dict)
+        and item.get("role") in ("user", "assistant")
+        and item.get("content")
+    ]
+    while cleaned_history and len(system) + len(question) + sum(
+        len(item["content"]) for item in cleaned_history
+    ) > budget:
+        cleaned_history = cleaned_history[2:] if len(cleaned_history) >= 2 else []
+
+    messages = [{"role": "system", "content": system}]
+    messages.extend(cleaned_history)
+    messages.append({"role": "user", "content": question})
+
+    client = _openai_client(api_key, base_url, headers)
+    use_tools = SUMMARY_AGENT_WEB_SEARCH
+    tool_messages = list(messages)
+
+    for step in range(4):
+        request_kwargs = {
+            "model": model,
+            "messages": tool_messages,
+            "temperature": 0.2,
+        }
+        if use_tools:
+            request_kwargs["tools"] = [WEB_SEARCH_TOOL]
+            request_kwargs["tool_choice"] = "auto"
+        try:
+            response = client.chat.completions.create(**request_kwargs)
+        except Exception as exc:
+            error = str(exc).lower()
+            if use_tools and any(
+                marker in error
+                for marker in ("tool", "function", "unsupported", "not support")
+            ):
+                use_tools = False
+                continue
+            if cleaned_history and any(
+                marker in error for marker in ("context", "token", "maximum")
+            ):
+                cleaned_history = []
+                tool_messages = [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": question},
+                ]
+                continue
+            raise
+
+        message = response.choices[0].message
+        tool_calls = getattr(message, "tool_calls", None)
+        if not tool_calls:
+            return (message.content or "").strip()
+        if not use_tools or step >= 3:
+            break
+
+        assistant_message = {
+            "role": "assistant",
+            "content": message.content or "",
+            "tool_calls": [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.function.name,
+                        "arguments": call.function.arguments,
+                    },
+                }
+                for call in tool_calls
+            ],
+        }
+        tool_messages.append(assistant_message)
+        for call in tool_calls:
+            if call.function.name == "web_search":
+                try:
+                    arguments = json.loads(call.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    arguments = {}
+                result = web_search(str(arguments.get("query", "")))
+            else:
+                result = f"Unknown tool: {call.function.name}"
+            tool_messages.append({
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": result[:8000],
+            })
+
+    response = client.chat.completions.create(
+        model=model,
+        messages=tool_messages,
+        temperature=0.2,
+    )
+    return (response.choices[0].message.content or "").strip()
 
 
 def _summary_targets(msg_count: int) -> tuple[int, int]:
@@ -884,6 +1197,8 @@ def summarize_chat_sync(
 
     Returns (report_text, message_count). Empty report on no messages.
     """
+    clear_summary_context()
+
     async def _fetch(client):
         if only_unread:
             return await fetch_unread_messages(client, chat, max_msgs)
@@ -892,6 +1207,9 @@ def summarize_chat_sync(
     msgs = get_telegram_service().call(_fetch)
     if not msgs:
         return "", 0
+
+    # Keep exactly the messages used by the summary for the follow-up agent.
+    save_summary_context(chat, msgs)
 
     digests: list[str] = []
     chunk: list[str] = []
@@ -976,7 +1294,6 @@ def mark_read_sync(chat: ChatInfo, last_msg_id: int) -> None:
 
 
 
-import tempfile
 from pathlib import Path
 
 _VIDEO_TEMP = Path(tempfile.gettempdir()) / "tg-translate-videos"

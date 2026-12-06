@@ -41,7 +41,10 @@ from .backend import (
     MODEL,
     MessageInfo,
     NotAuthorizedError,
+    ask_summary_agent,
     check_env,
+    cleanup_summary_context,
+    clear_summary_context,
     close_telegram_service,
     download_video_sync,
     fetch_messages_with_photos_sync,
@@ -49,6 +52,7 @@ from .backend import (
     list_chats_sync,
     load_appearance,
     load_chats_cache,
+    load_summary_context,
     load_window_geometry,
     save_chats_cache,
     mark_read_sync,
@@ -174,6 +178,7 @@ def _theme_colors() -> dict[str, str]:
         "header_fg": "#aaaaaa" if dark else "#666666",
         "muted_fg": "#888888",
         "highlight_bg": "#3B8ED0" if dark else "#5EB5F7",
+        "agent_bubble_bg": "#2F5F86" if dark else "#4A9BD8",
         "username_fg": "gray60" if dark else "gray40",
         "code_fg": "#00cc66" if dark else "#2d7d2d",
         "code_bg": "#333333" if dark else "#e8e8e8",
@@ -554,6 +559,15 @@ class App(ctk.CTk):
         self._raw_msg_map: dict[int, object] = {}
         self._vlc_players: list = []
         self._translate_pending_filter: dict | None = None
+        self._ask_history: list[dict] = []
+        self._ask_context_ready = False
+        self._ask_busy = False
+        self._ask_sidebar_open = False
+        self._ask_sidebar_width = 0
+        self._ask_anim_after = None
+        self._ask_animating = False
+        self._ask_generation = 0
+        cleanup_summary_context()
 
         # Layout
         self.grid_columnconfigure(0, weight=1)
@@ -926,11 +940,11 @@ class App(ctk.CTk):
     # ── Summary tab ──────────────────────────────────────────────────
 
     def _build_summary_tab(self) -> None:
-        """Build the summary tab with a text area (mayby change it to something more nice instead of textarea?)"""
+        """Build the summary tab and its optional Q&A sidebar."""
         self.tab_summary.grid_columnconfigure(0, weight=1)
+        self.tab_summary.grid_columnconfigure(1, weight=0)
         self.tab_summary.grid_rowconfigure(2, weight=1)
 
-        # header + μπάρα, όπως στην καρτέλα Μετάφρασης
         self.summary_header = ctk.CTkLabel(
             self.tab_summary,
             text=_("translate.placeholder"),
@@ -948,8 +962,380 @@ class App(ctk.CTk):
         self.summary_text.grid(row=2, column=0, sticky="nsew", padx=0, pady=0)
         self.summary_text.insert("1.0", _("summary.placeholder") + "\n\n" + _("summary.hint") + "\n")
         _add_context_menu(self.summary_text)
-        self.summary_mark_read_btn = ctk.CTkButton(self.tab_summary, text=_("translate.mark_read"), image=get("read"), compound="left", state="disabled", command=self.summary_mark_read)
-        self.summary_mark_read_btn.grid(row=3, column=0, sticky="w", padx=10, pady=(10, 0))
+
+        actions = ctk.CTkFrame(self.tab_summary, fg_color="transparent")
+        actions.grid(row=3, column=0, sticky="ew", padx=10, pady=(10, 0))
+        self.summary_mark_read_btn = ctk.CTkButton(
+            actions, text=_("translate.mark_read"), image=get("read"),
+            compound="left", state="disabled", command=self.summary_mark_read,
+        )
+        self.summary_mark_read_btn.pack(side="left")
+        self.summary_ask_btn = ctk.CTkButton(
+            actions, text=_("summary.ask"), state="disabled",
+            command=self._toggle_ask_sidebar,
+        )
+        self.summary_ask_btn.pack(side="left", padx=(8, 0))
+
+        self._build_ask_sidebar()
+        self.tab_summary.bind("<Configure>", self._on_summary_tab_configure, add="+")
+
+    def _build_ask_sidebar(self) -> None:
+        """Create the Q&A sidebar; it stays hidden until the user asks."""
+        self.ask_sidebar = ctk.CTkFrame(
+            self.tab_summary, width=0, corner_radius=10,
+            fg_color=_theme_colors()["bubble_bg"],
+        )
+        self.ask_sidebar.grid(row=0, column=1, rowspan=4, sticky="nsew", padx=(8, 0))
+        self.ask_sidebar.grid_columnconfigure(0, weight=1)
+        self.ask_sidebar.grid_rowconfigure(1, weight=1)
+        self.ask_sidebar.grid_propagate(False)
+        self.ask_sidebar.grid_remove()
+        self._ask_sidebar_width = 0
+        self._ask_sidebar_open = False
+        self._ask_animating = False
+
+        header = ctk.CTkFrame(self.ask_sidebar, fg_color="transparent")
+        header.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 4))
+        header.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(
+            header, text=_("summary.ask_title"), font=("", 14, "bold"),
+        ).grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(
+            header, text="✕", width=28, height=28,
+            command=self._close_ask_sidebar,
+        ).grid(row=0, column=1, sticky="e")
+
+        self.ask_chat_scroll = ctk.CTkScrollableFrame(
+            self.ask_sidebar, fg_color="transparent",
+        )
+        self.ask_chat_scroll.grid(row=1, column=0, sticky="nsew", padx=4, pady=(2, 2))
+        self._ask_placeholder = None
+        self.ask_thinking_label = None
+        self._ask_thinking_after = None
+        self._ask_clear_conversation()
+
+        input_frame = ctk.CTkFrame(self.ask_sidebar, fg_color="transparent")
+        input_frame.grid(row=2, column=0, sticky="ew", padx=8, pady=(4, 10))
+        input_frame.grid_columnconfigure(0, weight=1)
+        self.ask_input = ctk.CTkTextbox(
+            input_frame, height=68, wrap="word", font=("", 13),
+        )
+        self.ask_input.grid(row=0, column=0, sticky="ew")
+        self.ask_input.bind("<Return>", self._on_ask_input_return)
+        self.ask_send_btn = ctk.CTkButton(
+            input_frame, text=_("summary.ask_send"), width=80,
+            command=self._on_ask_button,
+        )
+        self.ask_send_btn.grid(row=0, column=1, padx=(6, 0), sticky="s")
+
+    def _summary_sidebar_target(self) -> int:
+        width = self.winfo_width()
+        if width <= 1:
+            width = self.tab_summary.winfo_width()
+        if width <= 1:
+            width = 1200
+        return max(280, int(width * 0.33))
+
+    def _toggle_ask_sidebar(self) -> None:
+        if not self._ask_context_ready:
+            return
+        if self._ask_sidebar_open:
+            self._animate_ask_sidebar(False)
+        else:
+            self._ask_animating = True
+            self.ask_sidebar.grid()
+            self.tab_summary.grid_columnconfigure(1, minsize=0)
+            self._ask_sidebar_width = 0
+            self.ask_sidebar.configure(width=0)
+            self._ask_sidebar_open = True
+            self._animate_ask_sidebar(True)
+
+    def _close_ask_sidebar(self) -> None:
+        self._animate_ask_sidebar(False)
+
+    def _animate_ask_sidebar(self, opening: bool) -> None:
+        """Slide the sidebar open/closed without blocking Tk."""
+        if self._ask_anim_after is not None:
+            try:
+                self.after_cancel(self._ask_anim_after)
+            except Exception:
+                pass
+            self._ask_anim_after = None
+        target = self._summary_sidebar_target() if opening else 0
+        current = self._ask_sidebar_width
+        step = max(24, abs(target - current) // 8)
+        self._ask_animating = True
+
+        def tick():
+            nonlocal current
+            if current < target:
+                current = min(current + step, target)
+            else:
+                current = max(current - step, target)
+            self._ask_sidebar_width = current
+            self.tab_summary.grid_columnconfigure(1, minsize=current)
+            if current != target:
+                self._ask_anim_after = self.after(15, tick)
+            else:
+                self._ask_anim_after = None
+                self._ask_animating = False
+                if target == 0:
+                    self._ask_sidebar_open = False
+                    self.ask_sidebar.grid_remove()
+                    self.tab_summary.grid_columnconfigure(1, minsize=0)
+
+        tick()
+
+    def _on_summary_tab_configure(self, event=None) -> None:
+        if (not self._ask_sidebar_open or self._ask_animating
+                or self._ask_anim_after is not None):
+            return
+        target = self._summary_sidebar_target()
+        if abs(target - self._ask_sidebar_width) > 2:
+            self._ask_sidebar_width = target
+            self.tab_summary.grid_columnconfigure(1, minsize=target)
+
+    def _ask_clear_conversation(self) -> None:
+        if not hasattr(self, "ask_chat_scroll"):
+            return
+        self._hide_ask_thinking()
+        for child in self.ask_chat_scroll.winfo_children():
+            child.destroy()
+        self.ask_thinking_label = None
+        self._ask_placeholder = ctk.CTkLabel(
+            self.ask_chat_scroll,
+            text=_("summary.ask_empty"),
+            font=("", 12, "italic"),
+            text_color=_theme_colors()["muted_fg"],
+            wraplength=self._ask_bubble_wrap(),
+            justify="left",
+        )
+        self._ask_placeholder.pack(anchor="w", padx=10, pady=10)
+
+    def _ask_bubble_wrap(self) -> int:
+        width = 0
+        if hasattr(self, "ask_sidebar"):
+            width = self.ask_sidebar.winfo_width()
+        if width <= 1:
+            width = self._summary_sidebar_target()
+        return max(160, width - 70)
+
+    def _ask_scroll_bottom(self) -> None:
+        try:
+            self.ask_chat_scroll._parent_canvas.yview_moveto(1.0)
+        except Exception:
+            pass
+
+    def _ask_append(self, role: str, text: str) -> None:
+        if not hasattr(self, "ask_chat_scroll"):
+            return
+        if self._ask_placeholder is not None:
+            try:
+                self._ask_placeholder.destroy()
+            except Exception:
+                pass
+            self._ask_placeholder = None
+
+        colors = _theme_colors()
+        if role == "system":
+            ctk.CTkLabel(
+                self.ask_chat_scroll,
+                text=text,
+                font=("", 11, "italic"),
+                text_color=colors["muted_fg"],
+                wraplength=self._ask_bubble_wrap(),
+                justify="left",
+            ).pack(anchor="w", padx=12, pady=3)
+        else:
+            is_user = role == "user"
+            row = ctk.CTkFrame(self.ask_chat_scroll, fg_color="transparent")
+            row.pack(fill="x", padx=4, pady=3)
+            bubble = ctk.CTkFrame(
+                row,
+                fg_color=(
+                    colors["highlight_bg"] if is_user
+                    else colors["agent_bubble_bg"]
+                ),
+                corner_radius=12,
+            )
+            bubble.pack(
+                side="right" if is_user else "left",
+                padx=(32, 0) if is_user else (0, 32),
+            )
+            if not is_user:
+                ctk.CTkLabel(
+                    bubble, text=_("summary.ask_agent"),
+                    font=("", 10, "bold"), text_color=colors["muted_fg"],
+                ).pack(anchor="w", padx=10, pady=(6, 0))
+            ctk.CTkLabel(
+                bubble,
+                text=text,
+                font=("", 12),
+                text_color="white",
+                wraplength=self._ask_bubble_wrap(),
+                justify="left",
+                anchor="w",
+            ).pack(anchor="w", padx=10, pady=(2 if not is_user else 6, 6))
+        self.after(10, self._ask_scroll_bottom)
+
+    def _show_ask_thinking(self) -> None:
+        self._hide_ask_thinking()
+        if not hasattr(self, "ask_chat_scroll"):
+            return
+        self._ask_thinking_dots = 0
+        if (self.ask_thinking_label is None
+                or not self.ask_thinking_label.winfo_exists()):
+            self.ask_thinking_label = ctk.CTkLabel(
+                self.ask_chat_scroll,
+                text=_("summary.ask_thinking") + ".",
+                font=("", 11, "italic"),
+                text_color=_theme_colors()["muted_fg"],
+                anchor="w",
+            )
+        self.ask_thinking_label.pack(anchor="w", padx=14, pady=(4, 8))
+        self._animate_ask_thinking()
+        self.after(10, self._ask_scroll_bottom)
+
+    def _animate_ask_thinking(self) -> None:
+        if not self._ask_busy or self.ask_thinking_label is None:
+            return
+        dots = "." * (1 + (getattr(self, "_ask_thinking_dots", 0) % 3))
+        try:
+            self.ask_thinking_label.configure(text=_("summary.ask_thinking") + dots)
+        except Exception:
+            return
+        self._ask_thinking_dots = getattr(self, "_ask_thinking_dots", 0) + 1
+        self._ask_thinking_after = self.after(350, self._animate_ask_thinking)
+        self._ask_scroll_bottom()
+
+    def _hide_ask_thinking(self) -> None:
+        if getattr(self, "_ask_thinking_after", None) is not None:
+            try:
+                self.after_cancel(self._ask_thinking_after)
+            except Exception:
+                pass
+            self._ask_thinking_after = None
+        if getattr(self, "ask_thinking_label", None) is not None:
+            try:
+                self.ask_thinking_label.pack_forget()
+            except Exception:
+                pass
+
+    def _on_ask_input_return(self, event=None):
+        if event is not None and (event.state & 0x0001):
+            self.ask_input.insert("insert", "\n")
+            return "break"
+        self._send_ask_question()
+        return "break"
+
+    def _on_ask_button(self) -> None:
+        if self._ask_busy:
+            self._stop_ask()
+        else:
+            self._send_ask_question()
+
+    def _reset_ask_state(self, clear_context: bool = False) -> None:
+        self._ask_generation = getattr(self, "_ask_generation", 0) + 1
+        self._ask_history = []
+        self._ask_context_ready = False
+        self._ask_busy = False
+        self._ask_animating = False
+        self._hide_ask_thinking()
+        if hasattr(self, "summary_ask_btn"):
+            self.summary_ask_btn.configure(state="disabled")
+        if hasattr(self, "ask_chat_scroll"):
+            self._ask_clear_conversation()
+        if hasattr(self, "ask_input"):
+            self.ask_input.delete("1.0", "end")
+            self.ask_input.configure(state="normal")
+        if hasattr(self, "ask_send_btn"):
+            self.ask_send_btn.configure(state="normal", text=_("summary.ask_send"))
+        if getattr(self, "_ask_sidebar_open", False):
+            self._animate_ask_sidebar(False)
+        if clear_context:
+            clear_summary_context()
+
+    def _restore_ask_inputs(self) -> None:
+        self._ask_busy = False
+        if hasattr(self, "ask_input"):
+            self.ask_input.configure(state="normal")
+        if hasattr(self, "ask_send_btn"):
+            self.ask_send_btn.configure(state="normal", text=_("summary.ask_send"))
+
+    def _stop_ask(self) -> None:
+        if not self._ask_busy:
+            return
+        self._ask_generation += 1
+        self._ask_busy = False
+        self._hide_ask_thinking()
+        if self._ask_history and self._ask_history[-1].get("role") == "user":
+            self._ask_history.pop()
+        self._ask_append("system", _("summary.ask_stopped"))
+        self._restore_ask_inputs()
+        if hasattr(self, "ask_input"):
+            self.ask_input.focus_set()
+
+    def _send_ask_question(self) -> None:
+        if self._ask_busy or not self._ask_context_ready:
+            return
+        question = self.ask_input.get("1.0", "end-1c").strip()
+        if not question:
+            return
+        provider, api_key, model = get_llm_config()
+        if not api_key:
+            self._ask_append("system", _(
+                "error.api_key_not_found", env=provider.api_key_env,
+                provider=provider.name,
+            ))
+            return
+        context_text = load_summary_context()
+        if not context_text:
+            self._ask_append("system", _("summary.ask_context_empty"))
+            self._ask_context_ready = False
+            self.summary_ask_btn.configure(state="disabled")
+            return
+
+        self.ask_input.delete("1.0", "end")
+        self._ask_append("user", question)
+        self._ask_history.append({"role": "user", "content": question})
+        history = list(self._ask_history[:-1])
+        self._ask_busy = True
+        self.ask_send_btn.configure(state="normal", text=_("summary.ask_stop"))
+        self._show_ask_thinking()
+        generation = self._ask_generation
+
+        def _work():
+            try:
+                answer = ask_summary_agent(
+                    context_text, history, question, api_key, model,
+                    base_url=provider.base_url, headers=provider.headers,
+                )
+            except Exception as exc:
+                err = str(exc)
+                self.after(0, lambda: self._on_ask_error(err, generation))
+            else:
+                self.after(0, lambda: self._on_ask_answer(answer, generation))
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_ask_answer(self, answer: str, generation: int) -> None:
+        if generation != self._ask_generation:
+            return
+        self._hide_ask_thinking()
+        self._ask_history.append({"role": "assistant", "content": answer})
+        self._ask_append("assistant", answer)
+        self._restore_ask_inputs()
+        if hasattr(self, "ask_input"):
+            self.ask_input.focus_set()
+
+    def _on_ask_error(self, error: str, generation: int) -> None:
+        if generation != self._ask_generation:
+            return
+        self._hide_ask_thinking()
+        if self._ask_history and self._ask_history[-1].get("role") == "user":
+            self._ask_history.pop()
+        self._ask_append("system", _("summary.ask_error", error=error))
+        self._restore_ask_inputs()
 
     # ── Message bubbles (two-column) ─────────────────────────────────
 
@@ -1179,6 +1565,7 @@ class App(ctk.CTk):
         self._current_chat = chat
         self._ensure_tab_built(_("tab.summary"))
         self.tab_view.set(_("tab.summary"))
+        self._reset_ask_state(clear_context=True)
         self.summary_text.configure(state="normal")
         self.summary_text.delete("1.0", "end")
         self.summary_text.insert("1.0", _("summary.running", chat=chat.name) + "\n")
@@ -1195,7 +1582,7 @@ class App(ctk.CTk):
                         env=provider.api_key_env,
                         provider=provider.name,
                     )
-                    self.after(0, lambda: (self.summary_progress.stop(), self.summary_progress.set(0), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, missing), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.failed"))))
+                    self.after(0, lambda: (self.summary_progress.stop(), self.summary_progress.set(0), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, missing), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.failed")), self._reset_ask_state(clear_context=True)))
                     return
                 digest, count = summarize_chat_sync(
                     chat,
@@ -1210,9 +1597,9 @@ class App(ctk.CTk):
                     headers=provider.headers,
                 )
                 display = digest if digest else _("summary.empty")
-                self.after(0, lambda: (self.summary_progress.stop(), self.summary_progress.set(1), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, display), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.done")), self.summary_mark_read_btn.configure(state="normal")))
+                self.after(0, lambda: (self.summary_progress.stop(), self.summary_progress.set(1), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, display), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.done")), self.summary_mark_read_btn.configure(state="normal"), self.summary_ask_btn.configure(state="normal" if count else "disabled"), setattr(self, "_ask_context_ready", bool(count))))
             except Exception as e:
-                self.after(0, lambda err=str(e): (self.summary_progress.stop(), self.summary_progress.set(0), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, f"Error:\n{err}\n"), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.failed"))))
+                self.after(0, lambda err=str(e): (self.summary_progress.stop(), self.summary_progress.set(0), self.summary_progress.configure(mode="determinate"), self.summary_text.configure(state="normal"), self.summary_text.delete("1.0", "end"), _insert_with_links(self.summary_text, f"Error:\n{err}\n"), self.summary_text.configure(state="disabled"), self.footer_label.configure(text=_("summary.failed")), self._reset_ask_state(clear_context=True)))
 
         self.summary_progress.configure(mode="indeterminate")
         self.summary_progress.start()
@@ -1813,6 +2200,27 @@ class App(ctk.CTk):
         # Save current chat selection
         saved_chat = self._current_chat
         saved_selected = self._selected_chat_id
+        self._ask_generation = getattr(self, "_ask_generation", 0) + 1
+        self._ask_history = []
+        self._ask_context_ready = False
+        self._ask_busy = False
+        if self._ask_anim_after is not None:
+            try:
+                self.after_cancel(self._ask_anim_after)
+            except Exception:
+                pass
+            self._ask_anim_after = None
+        if getattr(self, "_ask_thinking_after", None) is not None:
+            try:
+                self.after_cancel(self._ask_thinking_after)
+            except Exception:
+                pass
+            self._ask_thinking_after = None
+        self.ask_thinking_label = None
+        self._ask_sidebar_open = False
+        self._ask_sidebar_width = 0
+        self._ask_animating = False
+        clear_summary_context()
         # Drop references to widgets that are about to be destroyed; otherwise
         # theme switching, retranslate or copy would touch dead Tcl windows.
         self._msg_frames.clear()
@@ -1855,6 +2263,9 @@ class App(ctk.CTk):
 
         if getattr(self, "theme_btn", None) is not None:
             self.theme_btn.configure(image=self._theme_icon())
+
+        if getattr(self, "ask_sidebar", None) is not None:
+            self.ask_sidebar.configure(fg_color=c["bubble_bg"])
 
         # Chat list tree colors and unread tag.
         if getattr(self, "chat_tree", None) is not None:
@@ -1905,6 +2316,7 @@ class App(ctk.CTk):
 
     def _on_close(self) -> None:
         self._save_geometry_now()
+        clear_summary_context()
         self.destroy()
 
     def run(self) -> None:
