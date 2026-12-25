@@ -13,7 +13,15 @@ import subprocess
 import threading
 import webbrowser
 from pathlib import Path
-from tkinter import Canvas as TkCanvas, Frame as TkFrame, Menu as TkMenu, Text, ttk
+from tkinter import (
+    Canvas as TkCanvas,
+    Frame as TkFrame,
+    Listbox as TkListbox,
+    Menu as TkMenu,
+    Text,
+    Toplevel as TkToplevel,
+    ttk,
+)
 
 import customtkinter as ctk
 
@@ -63,7 +71,14 @@ from .backend import (
     translate_chat_sync,
 )
 
-from .providers import PROVIDERS, get_llm_config, get_model, get_provider, get_provider_id
+from .providers import (
+    PROVIDERS,
+    fetch_models,
+    get_llm_config,
+    get_model,
+    get_provider,
+    get_provider_id,
+)
 
 from . import APP_VERSION
 
@@ -2346,6 +2361,256 @@ def _write_env_updates(path: Path, updates: dict[str, str]) -> None:
     path.write_text("\n".join(output).rstrip("\n") + "\n", encoding="utf-8")
 
 
+class _ScrollableComboBox(ctk.CTkComboBox):
+    """ComboBox whose dropdown is a scrollable Listbox popup.
+
+    CustomTkinter's dropdown is a tkinter.Menu. On X11 the mouse wheel is
+    reported as Button-4/5 and Tk's Menu binding treats the matching button
+    release as activating the hovered entry, so scrolling a long model list
+    selected an entry instead. Keep the editable CTkComboBox entry but open a
+    Listbox popup where wheel events scroll the list.
+    """
+
+    _MAX_VISIBLE_ROWS = 12
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._list_popup = None
+        self._listbox = None
+        self._popup_scrollbar = None
+        self._popup_prev_grab = None
+
+    def _clicked(self, event=None):
+        if self._list_popup is not None:
+            self._close_list_popup()
+            return
+        if self._state != "disabled" and len(self._values) > 0:
+            self._open_dropdown_menu()
+
+    def configure(self, require_redraw=False, **kwargs):
+        if "values" in kwargs and self._list_popup is not None:
+            self._close_list_popup()
+        super().configure(require_redraw=require_redraw, **kwargs)
+
+    def destroy(self):
+        self._close_list_popup()
+        super().destroy()
+
+    def _close_list_popup(self, event=None):
+        popup = self._list_popup
+        previous_grab = self._popup_prev_grab
+        self._list_popup = None
+        self._listbox = None
+        self._popup_scrollbar = None
+        self._popup_prev_grab = None
+        if popup is not None:
+            try:
+                popup.grab_release()
+            except Exception:
+                pass
+            try:
+                popup.destroy()
+            except Exception:
+                pass
+        if previous_grab is not None:
+            try:
+                if previous_grab.winfo_exists():
+                    previous_grab.grab_set()
+            except Exception:
+                pass
+
+    def _open_dropdown_menu(self):
+        self._close_list_popup()
+        values = list(self.cget("values"))
+        if not values:
+            return
+
+        colors = _theme_colors()
+        bg = colors["bubble_bg"]
+        fg = colors["bubble_text"]
+        border = colors["bubble_border"]
+        select_bg = colors["highlight_bg"]
+
+        popup = TkToplevel(self)
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.configure(bg=border)
+
+        frame = TkFrame(
+            popup,
+            bg=bg,
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=border,
+            highlightcolor=border,
+        )
+        frame.pack(fill="both", expand=True)
+
+        listbox = TkListbox(
+            frame,
+            bg=bg,
+            fg=fg,
+            selectbackground=select_bg,
+            selectforeground="white",
+            activestyle="none",
+            exportselection=False,
+            highlightthickness=0,
+            bd=0,
+            relief="flat",
+            selectmode="browse",
+            font=("TkDefaultFont", 12),
+            height=min(len(values), self._MAX_VISIBLE_ROWS),
+            width=1,
+            takefocus=True,
+        )
+        scrollbar = ctk.CTkScrollbar(
+            frame,
+            command=listbox.yview,
+            width=12,
+            bg_color=bg,
+            fg_color=bg,
+            button_color=border,
+            button_hover_color=select_bg,
+        )
+        listbox.configure(yscrollcommand=scrollbar.set)
+        listbox.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        listbox.insert("end", *values)
+        current = self.get().strip()
+        if current in values:
+            index = values.index(current)
+            listbox.selection_set(index)
+            listbox.activate(index)
+            listbox.see(index)
+
+        popup.update_idletasks()
+        width = max(self.winfo_width(), 260)
+        height = popup.winfo_reqheight()
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        combo_x = self.winfo_rootx()
+        combo_y = self.winfo_rooty()
+        x = max(0, min(combo_x, screen_w - width))
+        y = combo_y + self.winfo_height() + 2
+        if y + height > screen_h and combo_y - height - 2 >= 0:
+            y = combo_y - height - 2
+        y = max(0, min(y, screen_h - height))
+        popup.geometry(f"{width}x{height}+{x}+{y}")
+
+        def choose(index):
+            if not 0 <= index < len(values):
+                return
+            value = values[index]
+            self._close_list_popup()
+            self._dropdown_callback(value)
+            try:
+                self._entry.focus_set()
+            except Exception:
+                pass
+
+        def on_click(event):
+            index = listbox.nearest(event.y)
+            if index < 0:
+                return "break"
+            bbox = listbox.bbox(index)
+            if bbox and not (
+                bbox[1] <= event.y < bbox[1] + bbox[3]
+            ):
+                return "break"
+            listbox.selection_clear(0, "end")
+            listbox.selection_set(index)
+            listbox.activate(index)
+            choose(index)
+            return "break"
+
+        def on_wheel(event):
+            steps = 0
+            if getattr(event, "num", None) == 4:
+                steps = -3
+            elif getattr(event, "num", None) == 5:
+                steps = 3
+            else:
+                delta = getattr(event, "delta", 0)
+                if delta:
+                    steps = -3 if delta > 0 else 3
+            if steps:
+                listbox.yview_scroll(steps, "units")
+            return "break"
+
+        def move_selection(delta):
+            size = listbox.size()
+            if not size:
+                return "break"
+            selected = listbox.curselection()
+            index = (selected[0] if selected else 0) + delta
+            index = max(0, min(size - 1, index))
+            listbox.selection_clear(0, "end")
+            listbox.selection_set(index)
+            listbox.activate(index)
+            listbox.see(index)
+            return "break"
+
+        def on_return(event):
+            selected = listbox.curselection()
+            if selected:
+                choose(selected[0])
+            return "break"
+
+        listbox.bind("<Button-1>", on_click)
+        for sequence in ("<Button-4>", "<Button-5>", "<MouseWheel>"):
+            listbox.bind(sequence, on_wheel)
+            frame.bind(sequence, on_wheel)
+            popup.bind(sequence, on_wheel)
+        listbox.bind("<Up>", lambda e: move_selection(-1))
+        listbox.bind("<Down>", lambda e: move_selection(1))
+        listbox.bind(
+            "<Prior>", lambda e: move_selection(-self._MAX_VISIBLE_ROWS)
+        )
+        listbox.bind(
+            "<Next>", lambda e: move_selection(self._MAX_VISIBLE_ROWS)
+        )
+        listbox.bind("<Return>", on_return)
+        listbox.bind(
+            "<Escape>", lambda e: (self._close_list_popup(), "break")[1]
+        )
+
+        def on_popup_button(event):
+            widget = event.widget
+            try:
+                if widget is listbox or str(widget).startswith(
+                    str(scrollbar)
+                ):
+                    return None
+            except Exception:
+                pass
+            self._close_list_popup()
+            return "break"
+
+        popup.bind("<Button>", on_popup_button)
+
+        self._list_popup = popup
+        self._listbox = listbox
+        self._popup_scrollbar = scrollbar
+        try:
+            self._popup_prev_grab = self.grab_current()
+        except Exception:
+            self._popup_prev_grab = None
+        popup.deiconify()
+        popup.lift()
+        try:
+            popup.grab_set_global()
+        except Exception:
+            try:
+                popup.grab_set()
+            except Exception:
+                pass
+        try:
+            listbox.focus_force()
+        except Exception:
+            pass
+
+
 class SettingsDialog(ctk.CTkToplevel):
     """Settings window."""
 
@@ -2370,6 +2635,7 @@ class SettingsDialog(ctk.CTkToplevel):
         }
 
         self.current_lang = get_language()
+        self._models_fetch_generation = 0
 
         self._build_ui()
 
@@ -2414,6 +2680,80 @@ class SettingsDialog(ctk.CTkToplevel):
         self._set_api_key_entry(provider)
         self.model_combo.configure(values=list(provider.models))
         self.model_combo.set(self._models.get(provider.id, provider.default_model))
+        self._refresh_models_async()
+
+    def _refresh_models_async(self) -> None:
+        """Fetch the active provider's current model catalog in background."""
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        provider = self._provider()
+        if hasattr(self, "api_key_entry"):
+            api_key = self.api_key_entry.get().strip()
+            self._api_keys[provider.api_key_env] = api_key
+        else:
+            api_key = self._api_keys.get(provider.api_key_env, "").strip()
+        if provider.id == "openai" and not api_key:
+            if hasattr(self, "models_status_label"):
+                self.models_status_label.configure(text="")
+            return
+        self._models_fetch_generation += 1
+        generation = self._models_fetch_generation
+        if hasattr(self, "models_status_label"):
+            self.models_status_label.configure(text=_("settings.models_loading"))
+        if hasattr(self, "models_refresh_btn"):
+            self.models_refresh_btn.configure(state="disabled")
+
+        def _work():
+            try:
+                models = fetch_models(provider, api_key)
+                error = None
+            except Exception as exc:
+                models = []
+                error = str(exc)
+            try:
+                self.after(
+                    0,
+                    lambda: self._on_models_loaded(
+                        generation, provider.id, models, error
+                    ),
+                )
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    def _on_models_loaded(self, generation, provider_id, models, error) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        if generation != self._models_fetch_generation:
+            return
+        if hasattr(self, "models_refresh_btn"):
+            self.models_refresh_btn.configure(state="normal")
+        if error or not models:
+            if hasattr(self, "models_status_label"):
+                self.models_status_label.configure(text=_("settings.models_error"))
+            return
+        if provider_id == self.current_provider:
+            current = self.model_combo.get().strip()
+            self.model_combo.configure(values=models)
+            if current:
+                self.model_combo.set(current)
+            else:
+                self.model_combo.set(
+                    self._models.get(provider_id, self._provider().default_model)
+                )
+            self._models[provider_id] = (
+                self.model_combo.get().strip()
+                or self._models.get(provider_id, "")
+            )
+        if hasattr(self, "models_status_label"):
+            self.models_status_label.configure(text="")
 
     def _on_lang_change(self, choice: str) -> None:
         """αλλαγή γλώσσας αμέσως"""
@@ -2470,10 +2810,22 @@ class SettingsDialog(ctk.CTkToplevel):
             row=6, column=0, columnspan=2, sticky="w", padx=15, pady=(15, 5))
 
         ctk.CTkLabel(self, text=_("settings.model")).grid(row=7, column=0, sticky="e", **base_pad)
-        self.model_combo = ctk.CTkComboBox(
-            self, values=list(provider.models), width=300)
+        model_frame = ctk.CTkFrame(self, fg_color="transparent")
+        model_frame.grid(row=7, column=1, sticky="ew", **base_pad)
+        model_frame.grid_columnconfigure(0, weight=1)
+        self.model_combo = _ScrollableComboBox(
+            model_frame, values=list(provider.models), width=260)
         self.model_combo.set(self._models.get(provider.id, provider.default_model))
-        self.model_combo.grid(row=7, column=1, sticky="ew", **base_pad)
+        self.model_combo.grid(row=0, column=0, sticky="ew")
+        self.models_refresh_btn = ctk.CTkButton(
+            model_frame, text="↻", width=32, command=self._refresh_models_async,
+        )
+        self.models_refresh_btn.grid(row=0, column=1, padx=(6, 0))
+        self.models_status_label = ctk.CTkLabel(
+            model_frame, text="", font=("", 10), text_color="#888888",
+            anchor="w", justify="left",
+        )
+        self.models_status_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
         # ── Language ──
         ctk.CTkLabel(self, text=_("settings.lang_section"), font=("", 14, "bold")).grid(
@@ -2506,6 +2858,7 @@ class SettingsDialog(ctk.CTkToplevel):
             row=11, column=0, columnspan=2, pady=(2, 10))
 
         self._fit_window()
+        self.after(150, self._refresh_models_async)
 
     def save(self) -> None:
         env_path = APP_ENV_PATH

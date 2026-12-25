@@ -61,6 +61,8 @@
   "settings.save": "Save",
   "settings.saved": "Settings saved.",
   "settings.model": "Model:",
+  "settings.models_loading": "Loading available models...",
+  "settings.models_error": "Could not load models; showing fallback list.",
   "settings.api_id": "API ID:",
   "settings.api_hash": "API Hash:",
   "settings.api_key": "API key:",

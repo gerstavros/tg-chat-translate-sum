@@ -61,6 +61,8 @@
   "settings.save": "Αποθήκευση",
   "settings.saved": "Οι ρυθμίσεις αποθηκεύτηκαν.",
   "settings.model": "Μοντέλο:",
+  "settings.models_loading": "Φόρτωση διαθέσιμων μοντέλων...",
+  "settings.models_error": "Αποτυχία φόρτωσης μοντέλων· εμφανίζεται εφεδρική λίστα.",
   "settings.api_id": "API ID:",
   "settings.api_hash": "API Hash:",
   "settings.api_key": "Κλειδί API:",
